@@ -80,4 +80,7 @@ Prima di disinstallare Vetro, riattivare la home di Google.
 - Salvaschermo Google disattivato (2026-12-09) e schermo spento allineato allo standby (19 min), così resta solo il salvaschermo di Vetro:
   `adb shell settings put secure screensaver_enabled 0` e `adb shell settings put system screen_off_timeout 1139000`.
   Ripristino: `settings put secure screensaver_enabled 1` e `settings put system screen_off_timeout 600000`.
+- App preinstallate disattivate (2026-12-09, scelte con l'utente): elenco e motivi in `scripts/app-disattivate.txt`; `scripts/debloat.ps1 -Tv <IP_TV>:5555` le disattiva, `scripts/ripristina-app.ps1 -Tv <IP_TV>:5555` le riattiva tutte.
+- Animazioni di finestre e passaggi tra app a 0,5x (`settings put global window_animation_scale 0.5` e `transition_animation_scale 0.5`); la durata animatore resta 1x, perché a 0,5x accelererebbe anche pioggia e dissolvenze di Vetro.
+- Memoria: con Vetro dietro un'altra app la plancia HA viene chiusa del tutto, renderer di Chromium compreso (~180 MB liberati), e si riprepara tornando alla Home.
 - Modifiche alla TV: installata l'app "Vetro" (`it.tvlauncher.vetro`) come home; disattivati `com.google.android.apps.tv.launcherx` e `com.google.android.tungsten.setupwraith` (vedi ripristino sopra).

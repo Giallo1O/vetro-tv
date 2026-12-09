@@ -137,6 +137,11 @@ class HaHolder(private val context: Context) {
         }
         // Resta dentro la WebView (niente browser esterno) e a ogni pagina mostra solo la plancia
         webViewClient = object : WebViewClient() {
+            // renderer chiuso (da release() o da Android per memoria): senza "true" Android chiuderebbe tutta Vetro
+            override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                if (view === web) { (view.parent as? ViewGroup)?.removeView(view); view.destroy(); web = null; loadedUrl = null }
+                return true
+            }
             override fun onPageFinished(view: WebView, loaded: String?) {
                 val tk = pendingTokens
                 if (tk != null) {
@@ -185,7 +190,12 @@ class HaHolder(private val context: Context) {
     fun back(): Boolean = web?.takeIf { it.canGoBack() }?.let { it.goBack(); true } ?: false
 
     fun release() {
-        web?.let { (it.parent as? ViewGroup)?.removeView(it); it.destroy() }
+        web?.let {
+            (it.parent as? ViewGroup)?.removeView(it)
+            // senza questo il processo che disegna la pagina (renderer di Chromium, ~90 MB) resta vivo anche dopo destroy()
+            runCatching { it.webViewRenderProcess?.terminate() }
+            it.destroy()
+        }
         web = null
         loadedUrl = null
         pendingTokens = null

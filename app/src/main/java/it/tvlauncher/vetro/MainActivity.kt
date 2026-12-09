@@ -186,6 +186,19 @@ class MainActivity : ComponentActivity() {
         WatchNext.refresh(this)
     }
 
+    // Vetro dietro un'altra app (Netflix, Moonlight...) o TV in standby: libero subito la plancia di HA (~90 MB).
+    // Al ritorno si va sulla Home, che la riprepara dopo 3 s (homePresses). Sulla pagina Casa non resta una plancia vuota.
+    private var released = false
+    override fun onStop() {
+        super.onStop()
+        ha.release()
+        released = true
+    }
+    override fun onStart() {
+        super.onStart()
+        if (released) { released = false; homePresses.intValue++ }
+    }
+
     // Android chiede memoria mentre Vetro è in background (es. durante un film): libero la plancia.
     // Si riprepara da sola al ritorno in Home.
     override fun onTrimMemory(level: Int) {

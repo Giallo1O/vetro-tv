@@ -1,0 +1,20 @@
+# App disattivate sulla TV TCL (2026-12-09), scelte con l'utente. Restano installate.
+# Gruppo A: tracciamento, pubblicità, demo, guide, app non usate
+tv.samba.ssm.ui                    # Samba TV: riconosce cosa c'è sullo schermo (tracciamento)
+com.tcl.exhibit                    # modalità negozio/demo TCL
+com.tcl.esticker                   # adesivi promozionali TCL
+com.tcl.waterfall.overseas         # contenuti promozionali TCL
+com.tcl.tv.tclhome_passive         # contenuti della home TCL
+com.tcl.ocean.instructions         # Guida utente TCL
+com.tcl.repairguide                # guida riparazioni TCL
+com.tcl.smartalexa                 # Alexa
+com.tcl.guard                      # Safety Guard
+com.tcl.logkit                     # log TCL
+com.google.android.feedback        # invio segnalazioni a Google
+com.google.android.play.games      # Play Giochi
+com.google.android.videos          # Play Film
+com.google.android.apps.tv.dreamx  # salvaschermo Google (già spento, c'è quello di Vetro)
+# Gruppo B: trasmissione non usata
+com.tcl.airplay2                   # AirPlay
+com.realtek.airplay2               # AirPlay (servizio Realtek)
+com.tcl.miracast                   # Miracast
