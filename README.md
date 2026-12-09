@@ -75,4 +75,7 @@ Prima di disinstallare Vetro, riattivare la home di Google.
 - TCL "Smart TV Pro" (G10_4K_GB), Android TV 12 / API 31, CPU 32 bit armeabi-v7a, RAM 1,8 GB.
 - Interfaccia 1920x1080, densita 320 (960x540 dp). WebView 155.
 - Collegamento: `adb connect <IP_TV>:5555` (Debug USB attivo; la prima volta va confermato "Consenti debug USB" sulla TV).
+- Salvaschermo Google disattivato (2026-12-09) e schermo spento allineato allo standby (19 min), così resta solo il salvaschermo di Vetro:
+  `adb shell settings put secure screensaver_enabled 0` e `adb shell settings put system screen_off_timeout 1139000`.
+  Ripristino: `settings put secure screensaver_enabled 1` e `settings put system screen_off_timeout 600000`.
 - Modifiche alla TV: installata l'app "Vetro" (`it.tvlauncher.vetro`) come home; disattivati `com.google.android.apps.tv.launcherx` e `com.google.android.tungsten.setupwraith` (vedi ripristino sopra).
