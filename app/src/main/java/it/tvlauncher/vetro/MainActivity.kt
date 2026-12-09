@@ -641,13 +641,21 @@ fun strokeIcon(d: String) = ImageVector.Builder(
 class TvApp(val label: String, val pkg: String, val banner: ImageBitmap?, val icon: ImageBitmap?)
 
 // Banner sostituiti da Vetro (solo qui dentro, il resto della TV non cambia).
-// Moonlight si usa per i giochi di Steam: banner in stile Steam col logo preso da Steam Link, se installato.
+// Moonlight si usa per i giochi di Steam: banner in stile Steam col logo tondo preso dal banner di Steam Link, se installato.
 val BANNER_OVERRIDES: Map<String, (Context) -> ImageBitmap?> = mapOf(
     "com.limelight" to { ctx -> steamBanner(ctx) },
 )
 
 fun steamBanner(ctx: Context): ImageBitmap? = runCatching {
-    val logo = ctx.packageManager.getApplicationIcon("com.valvesoftware.steamlink").toBitmap(112, 112)
+    // Logo tondo classico di Steam: sta nel banner di Steam Link (320×180, bianco su blu, nel quadrato 45-92 × 67-114).
+    // Lo ritaglio e il bianco diventa un logo bianco su trasparente (opacità dal canale rosso: il blu ne ha quasi zero).
+    // ponytail: coordinate fisse del banner di Steam Link; se Valve lo ridisegna, il logo esce spostato.
+    val src = ctx.packageManager.getApplicationBanner("com.valvesoftware.steamlink")!!.toBitmap(320, 180)
+    val logo = android.graphics.Bitmap.createBitmap(52, 52, android.graphics.Bitmap.Config.ARGB_8888)
+    for (y in 0 until 52) for (x in 0 until 52) {
+        val r = android.graphics.Color.red(src.getPixel(43 + x, 65 + y))
+        logo.setPixel(x, y, android.graphics.Color.argb(((r - 20) * 255 / 235).coerceIn(0, 255), 255, 255, 255))
+    }
     val bmp = android.graphics.Bitmap.createBitmap(320, 180, android.graphics.Bitmap.Config.ARGB_8888)
     val c = android.graphics.Canvas(bmp)
     val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
@@ -655,11 +663,12 @@ fun steamBanner(ctx: Context): ImageBitmap? = runCatching {
     p.shader = android.graphics.LinearGradient(0f, 0f, 320f, 180f, 0xFF171A21.toInt(), 0xFF2A475E.toInt(), android.graphics.Shader.TileMode.CLAMP)
     c.drawRect(0f, 0f, 320f, 180f, p)
     p.shader = null
-    c.drawBitmap(logo, 28f, 34f, p)
+    p.isFilterBitmap = true
+    c.drawBitmap(logo, null, android.graphics.RectF(30f, 42f, 126f, 138f), p)
     p.color = android.graphics.Color.WHITE
     p.textSize = 42f
     p.typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
-    c.drawText("STEAM", 156f, 104f, p)
+    c.drawText("STEAM", 146f, 105f, p)
     bmp.asImageBitmap()
 }.getOrNull()
 
