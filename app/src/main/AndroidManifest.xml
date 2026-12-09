@@ -15,12 +15,9 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
         </intent>
-        <!-- Riconoscimento vocale (ricerca a voce in Seerr) -->
-        <intent>
-            <action android:name="android.speech.RecognitionService" />
-        </intent>
     </queries>
-    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- "Continua a guardare": lista Watch Next di Android TV (permesso chiesto al primo avvio) -->
+    <uses-permission android:name="android.permission.READ_TV_LISTINGS" />
 
     <!-- usesCleartextTraffic: Home Assistant in casa risponde in http -->
     <application

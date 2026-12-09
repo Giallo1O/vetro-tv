@@ -77,6 +77,11 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
@@ -106,10 +111,21 @@ enum class Page(val label: String, val icon: String) {
     HOME("Home", "M4 5h16v11H4zM8 20h8M12 16v4"),
     APP("App", "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"),
     CASA("Casa", "M3 10.5 12 3l9 7.5M5 9v12h14V9M10 21v-6h4v6"),
-    SEERR("Seerr", "M4 7h16v10H4zM9 7v10M4 12h2M4 9.5h2M4 14.5h2"),
 }
 const val STAR = "M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 16.8l-5.4 2.9 1.1-6.1-4.5-4.2 6.1-.8z"
-const val MAX_FAVORITES = 5 // quante app stanno nella fila della Home
+const val MAX_FAVORITES = 6 // quante app stanno nella fila in basso della Home
+const val SCENE_MS = 60_000L // ogni quanto cambia la scena della Home
+
+// Per le prove via adb: am start -n it.tvlauncher.vetro/.MainActivity --es weather rainy --ei scene 2
+// (weather "" torna al meteo vero, scene -1 alla rotazione)
+object Force {
+    var weather by mutableStateOf<String?>(null)
+    var scene by mutableIntStateOf(-1)
+    fun read(i: Intent) {
+        i.getStringExtra("weather")?.let { weather = it.ifBlank { null } }
+        if (i.hasExtra("scene")) scene = i.getIntExtra("scene", -1)
+    }
+}
 const val PLAY = "M7 4v16l13-8z"
 
 // Codici TCL letti dal telecomando il 2026-10-27. Gli altri tasti app (video, TCL Channel, Disney+) li gestisce TCL da sé.
@@ -130,13 +146,17 @@ class MainActivity : ComponentActivity() {
         // Indirizzo HA impostabile anche via adb: am start -n ... --es ha_url "http://..."
         intent.getStringExtra("ha_url")?.let { Prefs.setHaUrl(this, it) }
         Recent.pkg = Prefs.lastApp(this)
+        Force.read(intent)
+        // "Continua a guardare" legge la lista Watch Next di Android: la chiede una volta sola
+        if (checkSelfPermission(READ_TV) != android.content.pm.PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(READ_TV), 2)
         setContent { App(homePresses.intValue, ha) }
     }
 
-    // Ogni ritorno su Vetro (Home, Indietro, accensione): aggiorno l'ultima app usata
+    // Ogni ritorno su Vetro (Home, Indietro, accensione, dopo il permesso): aggiorno ultime app e Continua a guardare
     override fun onResume() {
         super.onResume()
         Recent.refresh(this)
+        WatchNext.refresh(this)
     }
 
     // Android chiede memoria mentre Vetro è in background (es. durante un film): libero la plancia.
@@ -157,6 +177,7 @@ class MainActivity : ComponentActivity() {
     // Tasto Home premuto mentre Vetro è già aperto: torna alla pagina Home
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        Force.read(intent)
         if (intent.hasCategory(Intent.CATEGORY_HOME)) homePresses.intValue++
     }
 }
@@ -170,11 +191,25 @@ fun App(homePresses: Int, ha: HaHolder) {
     val toSidebar = { requesters.getValue(page).requestFocus() }
     var favorites by remember { mutableStateOf(Prefs.favorites(ctx)) }
     var casaKey by remember { mutableIntStateOf(0) } // cambia per ricreare la pagina Casa da zero
-    val homeFocus = remember { FocusRequester() } // "Apri" nella Home
-    // All'accensione l'elenco delle app arriva dopo: quando compare "Apri" il cursore ci si sposta (solo appena aperta la Home)
-    val hasRecent = apps.any { it.pkg == Recent.pkg }
-    LaunchedEffect(hasRecent) {
-        if (hasRecent && page == Page.HOME) { delay(100); runCatching { homeFocus.requestFocus() } }
+    val homeFocus = remember { FocusRequester() } // prima scheda di Continua a guardare (o prima app)
+    // All'accensione app e Continua a guardare arrivano dopo: quando compaiono il cursore ci va (solo sulla Home)
+    val hasWatch = WatchNext.items.isNotEmpty()
+    LaunchedEffect(hasWatch, apps.isNotEmpty()) {
+        if (page == Page.HOME) { delay(100); runCatching { homeFocus.requestFocus() } }
+    }
+    // Stato di casa (meteo, luci, musica) letto dalla plancia già pronta in background, ogni 10 s mentre si è in Home
+    var house by remember { mutableStateOf<House?>(null) }
+    LaunchedEffect(page) {
+        // una lettura a vuoto non cancella lo stato; finché non arriva il primo, si riprova ogni 2 s
+        while (page == Page.HOME) { ha.house { if (it != null) house = it }; delay(if (house == null) 2_000 else 10_000) }
+    }
+    // La scena cambia ogni minuto, solo con Vetro davanti; dietro a un'app le immagini si liberano
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val lifeState by lifecycle.currentStateFlow.collectAsState()
+    val visible = lifeState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
+    var sceneIndex by remember { mutableIntStateOf((System.currentTimeMillis() / SCENE_MS % SCENES.size).toInt()) }
+    LaunchedEffect(visible, page) {
+        while (visible && page == Page.HOME) { delay(SCENE_MS); sceneIndex = (sceneIndex + 1) % SCENES.size }
     }
     val toggleFavorite: (TvApp) -> Unit = { app ->
         val message = when {
@@ -188,16 +223,16 @@ fun App(homePresses: Int, ha: HaHolder) {
 
     MaterialTheme(colorScheme = darkColorScheme(surface = Color.Transparent, onSurface = Color.White)) {
         CompositionLocalProvider(LocalContentColor provides Color.White, LocalToSidebar provides toSidebar) {
-            // Home Hero: la parte alta prende il colore dell'ultima app
-            val recent = apps.find { it.pkg == Recent.pkg }
-            val big = remember(recent?.pkg) { recent?.let { bigBanner(ctx, it.pkg) } }
-            val accent = remember(big) { big?.let { accentOf(it) } ?: Color(0xFF1AA59A) }
             val now by rememberNow()
             Box(Modifier.fillMaxSize().wallpaper(isDay(now.hour))) {
-                if (page == Page.HOME) Box(Modifier.fillMaxSize().drawBehind {
-                    val c = Offset(size.width * 0.72f, size.height * 0.15f)
-                    drawRect(Brush.radialGradient(listOf(accent.copy(alpha = 0.6f), Color.Transparent), c, size.width * 0.55f))
-                })
+                // Home: scena a tutto schermo con l'orologio grande (idea di Couch TV)
+                if (page == Page.HOME) SceneBackdrop(
+                    scene = SCENES[Force.scene.takeIf { it in SCENES.indices } ?: sceneIndex],
+                    time = now.format(TIME),
+                    night = now.hour >= 21 || now.hour < 6,
+                    weather = Force.weather ?: house?.condition,
+                    visible = visible,
+                )
                 Sidebar(
                     page = page,
                     requesters = requesters,
@@ -214,13 +249,12 @@ fun App(homePresses: Int, ha: HaHolder) {
                 )
                 Box(Modifier.fillMaxSize().padding(start = 112.dp, top = 32.dp, end = 40.dp, bottom = 28.dp)) {
                     when (page) {
-                        Page.HOME -> HomePage(recent, big, apps, favorites, ha, homeFocus, openApps = {
+                        Page.HOME -> HomePage(apps, favorites, house, ha, homeFocus, now, openApps = {
                             page = Page.APP
                             requesters.getValue(Page.APP).requestFocus()
                         })
                         Page.APP -> AppsPage(apps, favorites, toggleFavorite)
                         Page.CASA -> key(casaKey) { CasaPage(ha, exit = toSidebar) }
-                        Page.SEERR -> SeerrPage(exit = toSidebar)
                     }
                 }
             }
@@ -309,88 +343,100 @@ fun SideButton(
 }
 
 @Composable
-fun HomePage(recent: TvApp?, big: ImageBitmap?, apps: List<TvApp>, favorites: List<String>, ha: HaHolder, homeFocus: FocusRequester, openApps: () -> Unit) {
+fun HomePage(apps: List<TvApp>, favorites: List<String>, house: House?, ha: HaHolder, homeFocus: FocusRequester, now: LocalDateTime, openApps: () -> Unit) {
     val ctx = LocalContext.current
     val toSidebar = LocalToSidebar.current
-    val now by rememberNow()
-    // Stato di casa letto dalla plancia già pronta in background; si aggiorna ogni 10 secondi
-    var house by remember { mutableStateOf<House?>(null) }
-    LaunchedEffect(Unit) {
-        while (true) { ha.house { house = it }; delay(10_000) }
-    }
     val day = isDay(now.hour)
     // Le preferite nell'ordine in cui sono state aggiunte; se non ce ne sono, le prime in ordine alfabetico
     val shown = if (favorites.isEmpty()) apps.take(MAX_FAVORITES) else favorites.mapNotNull { pkg -> apps.find { it.pkg == pkg } }
-    // Giù da Apri / Tutte le app va alla prima app: sotto c'è la riga di casa (non selezionabile)
-    // e la ricerca automatica sceglierebbe la voce Casa della barra, più vicina.
-    val firstApp = remember { FocusRequester() }
-    val downToApps = Modifier.focusProperties { if (shown.isNotEmpty()) down = firstApp }
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            // Musica di casa: solo se un altoparlante sta suonando (o è in pausa da poco)
-            house?.playing?.let { NowPlaying(it, ha) }
+    val watch = WatchNext.items
+    // Senza Continua a guardare: le ultime app usate al suo posto
+    val recents = (listOfNotNull(Recent.pkg?.let { it to Recent.at }) + Recent.others)
+        .mapNotNull { (pkg, at) -> apps.find { it.pkg == pkg }?.let { it to at } }.distinctBy { it.first.pkg }.take(3)
+    val shadow = TextStyle(shadow = Shadow(Color.Black.copy(alpha = 0.45f), Offset(0f, 2f), 14f))
+    Column(Modifier.fillMaxSize()) {
+        // In alto una riga sola, come Couch TV: data, meteo e stato di casa; la musica a destra
+        Row(Modifier.fillMaxWidth().height(40.dp), verticalAlignment = Alignment.CenterVertically) {
+            val date = now.format(DATE).replaceFirstChar { it.uppercase() }
+            val rest = listOfNotNull(house?.weather?.text) + (house?.chips?.map { it.text } ?: emptyList())
+            Text(date, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, style = shadow, maxLines = 1)
+            if (rest.isNotEmpty()) Text("  ·  " + rest.joinToString("  ·  "), fontSize = 16.sp, color = Dim, style = shadow, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
             Spacer(Modifier.weight(1f))
-            house?.weather?.let { Pill(it) }
-            Pill(Chip(null, now.format(TIME)))
+            house?.playing?.let { NowPlaying(it, ha) }
         }
-        Row(Modifier.fillMaxWidth().height(168.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(28.dp)) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(greeting(now.hour) + " · " + now.format(DATE), fontSize = 14.sp, color = Dim)
-                if (recent != null) {
-                    Text("RIPRENDI", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp, color = Dim, modifier = Modifier.padding(top = 4.dp))
-                    Text(recent.label, fontSize = 40.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                    Text("Ultima app usata" + (ago(Recent.at, now)?.let { " · $it" } ?: ""), fontSize = 14.sp, color = Dim)
-                }
-                Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (recent != null) {
-                        PillButton("Apri", PLAY, primary = true, onClick = { launch(ctx, recent.pkg) }, modifier = downToApps.focusRequester(homeFocus).leftEdge(true, toSidebar))
-                    }
-                    val first = if (recent == null) Modifier.focusRequester(homeFocus) else Modifier
-                    PillButton("Tutte le app", null, onClick = openApps, modifier = downToApps.then(first).leftEdge(recent == null, toSidebar))
+        Spacer(Modifier.weight(1f))
+        val firstDock = remember { FocusRequester() }
+        val title = if (watch.isNotEmpty()) "Continua a guardare" else if (recents.isNotEmpty()) "Usate di recente" else null
+        title?.let { Text(it, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, style = shadow, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)) }
+        if (watch.isNotEmpty()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)) {
+                itemsIndexed(watch) { i, item ->
+                    val first = if (i == 0) Modifier.focusRequester(homeFocus) else Modifier
+                    WatchCard(item, apps.find { it.pkg == item.pkg }, first.focusProperties { down = firstDock }.leftEdge(i == 0, toSidebar))
                 }
             }
-            if (big != null) {
-                val shape = RoundedCornerShape(22.dp)
-                Image(big, recent?.label, Modifier.height(162.dp).aspectRatio(16f / 9f).clip(shape).border(1.dp, GlassEdge, shape), contentScale = ContentScale.Crop)
+        } else if (recents.isNotEmpty()) {
+            Row(Modifier.padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                recents.forEachIndexed { i, (app, at) ->
+                    val first = if (i == 0) Modifier.focusRequester(homeFocus) else Modifier
+                    RecentTile(app, ago(at, now), Modifier.width(240.dp).then(first).focusProperties { down = firstDock }.leftEdge(i == 0, toSidebar))
+                }
             }
         }
-        // Casa: stato a sinistra, scene rapide a destra; la scena adatta all'ora va per prima
-        house?.let { h ->
-            val order = if (day) DAY_SCENES else NIGHT_SCENES
-            val scenes = h.scenes.filter { it.first in order }.sortedBy { order.indexOf(it.first) }
-            Row(Modifier.fillMaxWidth().height(40.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                h.chips.forEach { Pill(it) }
-                Spacer(Modifier.weight(1f))
-                scenes.forEachIndexed { i, (id, name) ->
-                    PillButton(name, SCENE_ICONS[id] ?: PLAY, primary = i == 0, onClick = {
+        Spacer(Modifier.height(18.dp))
+        // In basso: le app preferite, Tutte le app, le scene di casa (la più adatta all'ora per prima)
+        Row(
+            Modifier.glass(RoundedCornerShape(22.dp)).padding(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            shown.forEachIndexed { i, app ->
+                var m = if (i == 0) Modifier.focusRequester(firstDock) else Modifier
+                if (i == 0 && title == null) m = m.focusRequester(homeFocus)
+                AppTile(app, Modifier.height(54.dp).then(m).leftEdge(i == 0, toSidebar))
+            }
+            DockButton(Page.APP.icon, "Tutte le app", onClick = openApps, modifier = if (shown.isEmpty()) Modifier.focusRequester(firstDock) else Modifier)
+            house?.let { h ->
+                val order = if (day) DAY_SCENES else NIGHT_SCENES
+                h.scenes.filter { it.first in order }.sortedBy { order.indexOf(it.first) }.forEach { (id, name) ->
+                    DockButton(SCENE_ICONS[id] ?: PLAY, name, onClick = {
                         ha.call("script", "turn_on", id)
                         Toast.makeText(ctx, "Scena $name avviata", Toast.LENGTH_SHORT).show()
                     })
                 }
             }
         }
-        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Le tue app", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            if (favorites.isEmpty()) {
-                Text("Per sceglierle: pagina App, tieni premuto OK su un'app", fontSize = 13.sp, color = Dim)
+    }
+}
+
+// Scheda di Continua a guardare: locandina a sinistra, app e titolo a destra, barra di avanzamento
+@Composable
+fun WatchCard(item: WatchItem, app: TvApp?, modifier: Modifier) {
+    val ctx = LocalContext.current
+    val art by produceState<ImageBitmap?>(null, item.art) { value = item.art?.let { withContext(Dispatchers.IO) { loadArt(ctx, it) } } }
+    GlassTile(onClick = { WatchNext.open(ctx, item) }, modifier = modifier.width(270.dp).height(76.dp), shape = RoundedCornerShape(16.dp)) {
+        Row(Modifier.fillMaxSize().padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.fillMaxHeight().aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp)).background(Color.Black.copy(alpha = 0.3f))) {
+                (art ?: app?.banner ?: app?.icon)?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                item.progress?.let { p ->
+                    Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(3.dp).background(Color.White.copy(alpha = 0.3f)))
+                    Box(Modifier.align(Alignment.BottomStart).fillMaxWidth(p).height(3.dp).background(Color.White))
+                }
+            }
+            Column {
+                Text((app?.label ?: item.pkg).uppercase(), fontSize = 10.sp, letterSpacing = 1.5.sp, color = Dim, maxLines = 1)
+                Text(item.title.ifBlank { app?.label ?: "" }, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                if (item.subtitle.isNotBlank()) Text(item.subtitle, fontSize = 11.sp, color = Dim, maxLines = 1)
             }
         }
-        Row(Modifier.padding(horizontal = 6.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            shown.forEachIndexed { i, app ->
-                val first = if (i == 0) Modifier.focusRequester(firstApp) else Modifier
-                AppTile(app, Modifier.weight(1f).height(76.dp).then(first).leftEdge(i == 0, toSidebar))
-            }
-            repeat(MAX_FAVORITES - shown.size) { Spacer(Modifier.weight(1f)) }
-        }
-        // Usate di recente: le altre app aperte nelle ultime 24 ore (serve l'accesso ai dati di utilizzo)
-        val others = Recent.others.mapNotNull { (pkg, at) -> apps.find { it.pkg == pkg }?.let { it to at } }
-        if (others.isNotEmpty()) {
-            Text("Usate di recente", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            Row(Modifier.padding(horizontal = 6.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                others.forEachIndexed { i, (app, at) -> RecentTile(app, ago(at, now), Modifier.weight(1f).leftEdge(i == 0, toSidebar)) }
-                repeat(4 - others.size) { Spacer(Modifier.weight(1f)) }
-            }
-        }
+    }
+}
+
+// Pulsante quadrato del dock (Tutte le app, scene di casa)
+@Composable
+fun DockButton(icon: String, label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    GlassTile(onClick = onClick, modifier = modifier.size(54.dp), shape = RoundedCornerShape(14.dp)) {
+        Icon(remember(icon) { strokeIcon(icon) }, label, modifier = Modifier.align(Alignment.Center).size(24.dp))
     }
 }
 
@@ -495,22 +541,6 @@ fun ago(at: Long, now: LocalDateTime): String? {
         min < 120 -> "un'ora fa"
         else -> "${min / 60} ore fa"
     }
-}
-
-// Banner grande e nitido solo per l'ultima app (quelli della griglia sono piccoli per risparmiare memoria)
-fun bigBanner(ctx: Context, pkg: String): ImageBitmap? = runCatching {
-    val pm = ctx.packageManager
-    val d = pm.getLeanbackLaunchIntentForPackage(pkg)?.let { pm.getActivityBanner(it) } ?: pm.getApplicationBanner(pkg)
-    d?.toBitmap(640, 360)?.asImageBitmap()
-}.getOrNull()
-
-// Colore più vivo del banner (su 8×8 punti); null se il banner è quasi grigio o scuro
-fun accentOf(b: ImageBitmap): Color? {
-    val small = android.graphics.Bitmap.createScaledBitmap(b.asAndroidBitmap(), 8, 8, true)
-    val hsv = FloatArray(3)
-    fun vivid(p: Int): Float { android.graphics.Color.colorToHSV(p, hsv); return hsv[1] * hsv[2] }
-    val best = (0 until 64).map { small.getPixel(it % 8, it / 8) }.maxBy(::vivid)
-    return if (vivid(best) < 0.2f) null else Color(best)
 }
 
 @Composable

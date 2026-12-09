@@ -206,7 +206,7 @@ class HaHolder(private val context: Context) {
 
 class Chip(val icon: String?, val text: String, val color: Color = Color.White)
 class Playing(val id: String, val title: String, val subtitle: String, val playing: Boolean)
-class House(val chips: List<Chip>, val weather: Chip?, val scenes: List<Pair<String, String>>, val playing: Playing?)
+class House(val chips: List<Chip>, val weather: Chip?, val condition: String, val scenes: List<Pair<String, String>>, val playing: Playing?)
 
 const val BULB = "M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.4 1 1.1 1 1.8V16h5v-.3c0-.7.4-1.4 1-1.8A6 6 0 0 0 12 3z"
 const val SHIELD = "M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"
@@ -215,6 +215,7 @@ const val CLOUD = "M17.5 19H8a5 5 0 1 1 1.2-9.85A6 6 0 0 1 20 11.5 3.75 3.75 0 0
 const val SUN = "M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"
 const val MOON = "M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"
 const val NOTE = "M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM21 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z"
+const val RAINDROP = "M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z"
 const val PAUSE = "M7 5v14M17 5v14"
 const val NEXT = "M5 5l10 7-10 7zM19 5v14"
 const val DOOR = "M5 21V4a1 1 0 0 1 1-1h9v18M15 3l4 1.5V21M3 21h18M11.5 12h.01"
@@ -268,7 +269,7 @@ fun parseHouse(j: JSONObject): House {
     deg(j.optString("temp"), 1)?.let { chips += Chip(THERMO, "Soggiorno $it", Color(0xFFFFB27A)) }
     val condition = j.optString("weather")
     val weather = deg(j.optString("weatherTemp"), 0)?.let {
-        Chip(when (condition) { "sunny" -> SUN; "clear-night" -> MOON; else -> CLOUD }, it)
+        Chip(when (condition) { "sunny" -> SUN; "clear-night" -> MOON; in RAIN, "snowy" -> RAINDROP; else -> CLOUD }, it)
     }
     val list = j.optJSONArray("scenes")
     val scenes = (0 until (list?.length() ?: 0)).map { list!!.getJSONArray(it).let { a -> a.getString(0) to a.getString(1) } }
@@ -277,7 +278,7 @@ fun parseHouse(j: JSONObject): House {
         val sub = listOf(p.optString("artist"), p.optString("name")).filter { it.isNotBlank() }.joinToString(" · ")
         Playing(p.getString("id"), title, sub, p.optString("state") == "playing")
     }
-    return House(chips, weather, scenes, playing)
+    return House(chips, weather, condition, scenes, playing)
 }
 
 // --- Prima configurazione: barra dell'indirizzo + QR per collegarsi dal telefono ---
@@ -741,85 +742,3 @@ fun HaWebView(url: String, tokens: String?, ha: HaHolder, exit: () -> Unit) {
     )
 }
 
-// Seerr (richieste film/serie) in una WebView, con la stessa navigazione a frecce di Casa.
-// ponytail: indirizzo fisso (LAN); sessione e login li tiene la pagina di Seerr. Se serve, metterlo nelle Prefs.
-const val SEERR_URL = "http://192.168.1.118:5055"
-
-// Pulsante "Cerca a voce" dentro la pagina di Seerr (è un button: lo raggiungono le frecce come gli altri)
-const val VOICE_JS = """(function(){
-  if (document.getElementById('vetro-mic') || !window.Vetro || !window.Vetro.voice) return;
-  var b = document.createElement('button');
-  b.id = 'vetro-mic';
-  b.innerHTML = '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" style="margin-right:8px;flex:none"><path d="M12 14a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v5a3 3 0 0 0 3 3zM6 11a6 6 0 0 0 12 0M12 17v4"/></svg>Cerca a voce';
-  b.style.cssText = 'position:fixed;left:24px;bottom:24px;display:flex;align-items:center;z-index:99999;padding:12px 20px;border-radius:999px;border:1px solid rgba(255,255,255,.4);background:#4f46e5;color:#fff;font:600 18px sans-serif;white-space:nowrap';
-  b.onclick = function () { window.Vetro.voice(); };
-  document.body.appendChild(b);
-})();"""
-
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
-fun SeerrPage(exit: () -> Unit) {
-    val ctx = LocalContext.current
-    val main = remember { Handler(Looper.getMainLooper()) }
-    var recognizer by remember { mutableStateOf<android.speech.SpeechRecognizer?>(null) }
-    val web = remember {
-        WebView(ctx).apply {
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            setBackgroundColor(android.graphics.Color.BLACK)
-            addJavascriptInterface(object {
-                @JavascriptInterface fun toSidebar() { post { exit() } }
-                @JavascriptInterface fun voice() { main.post { listen(ctx, { recognizer }, { recognizer = it }, this@apply) } }
-            }, "Vetro")
-            webChromeClient = object : WebChromeClient() {
-                override fun onConsoleMessage(m: ConsoleMessage): Boolean { if (m.message().startsWith("vetro-")) android.util.Log.i("Vetro", m.message()); return true }
-            }
-            webViewClient = object : WebViewClient() {
-                override fun onPageFinished(view: WebView, url: String?) {
-                    view.evaluateJavascript(NAV_JS, null)
-                    view.evaluateJavascript(VOICE_JS, null)
-                }
-            }
-            loadUrl(SEERR_URL)
-        }
-    }
-    DisposableEffect(Unit) { onDispose { recognizer?.destroy(); CookieManager.getInstance().flush(); web.destroy() } }
-    BackHandler { if (web.canGoBack()) web.goBack() else exit() }
-    AndroidView(factory = { web }, modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(24.dp)))
-}
-
-// Ricerca a voce: SpeechRecognizer (su Google TV lo fornisce il servizio di ricerca di Google); il testo diventa /search?query=
-// ponytail: una sola frase per volta, lingua italiana; il microfono è quello del telecomando collegato alla TV.
-fun listen(ctx: Context, get: () -> android.speech.SpeechRecognizer?, set: (android.speech.SpeechRecognizer) -> Unit, web: WebView) {
-    val act = ctx as? android.app.Activity ?: return
-    if (act.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-        act.requestPermissions(arrayOf(android.Manifest.permission.RECORD_AUDIO), 1)
-        android.widget.Toast.makeText(ctx, "Consenti il microfono, poi premi di nuovo Cerca a voce", android.widget.Toast.LENGTH_LONG).show()
-        return
-    }
-    if (!android.speech.SpeechRecognizer.isRecognitionAvailable(ctx)) {
-        android.widget.Toast.makeText(ctx, "Riconoscimento vocale non disponibile su questa TV", android.widget.Toast.LENGTH_LONG).show()
-        return
-    }
-    val sr = get() ?: android.speech.SpeechRecognizer.createSpeechRecognizer(ctx).also(set)
-    sr.setRecognitionListener(object : android.speech.RecognitionListener {
-        override fun onReadyForSpeech(p: android.os.Bundle?) { android.widget.Toast.makeText(ctx, "Parla ora…", android.widget.Toast.LENGTH_SHORT).show() }
-        override fun onResults(r: android.os.Bundle?) {
-            val text = r?.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-            if (text.isNullOrBlank()) return
-            android.widget.Toast.makeText(ctx, "Cerco: $text", android.widget.Toast.LENGTH_SHORT).show()
-            web.loadUrl("$SEERR_URL/search?query=" + Uri.encode(text))
-        }
-        override fun onError(e: Int) { android.widget.Toast.makeText(ctx, "Non ho capito (errore $e), riprova", android.widget.Toast.LENGTH_SHORT).show() }
-        override fun onBeginningOfSpeech() {}
-        override fun onRmsChanged(v: Float) {}
-        override fun onBufferReceived(b: ByteArray?) {}
-        override fun onEndOfSpeech() {}
-        override fun onPartialResults(b: android.os.Bundle?) {}
-        override fun onEvent(t: Int, b: android.os.Bundle?) {}
-    })
-    sr.startListening(android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-        putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-        putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "it-IT")
-    })
-}
