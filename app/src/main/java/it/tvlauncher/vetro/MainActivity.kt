@@ -230,7 +230,7 @@ fun App(homePresses: Int, ha: HaHolder) {
     val firstDock = remember { FocusRequester() } // prima voce del dock
     // All'accensione (e tornando da Casa) app e Continua a guardare arrivano dopo: quando compaiono il cursore ci va
     val hasWatch = WatchNext.items.isNotEmpty()
-    LaunchedEffect(hasWatch, apps.isNotEmpty(), page) {
+    LaunchedEffect(hasWatch, apps.isNotEmpty(), page, Recent.pkg) { // Recent.pkg: tornando da Moonlight il cursore va su STEAM
         if (page == Page.HOME && !appsOpen) { delay(100); runCatching { homeFocus.requestFocus() } }
     }
     // Stato di casa (meteo, luci, musica) letto dalla plancia già pronta in background, ogni 10 s mentre si è in Home
@@ -361,6 +361,11 @@ fun HomePage(apps: List<TvApp>, favorites: List<String>, house: House?, ha: HaHo
     // Le preferite nell'ordine in cui sono state aggiunte; se non ce ne sono, le prime in ordine alfabetico
     val shown = if (favorites.isEmpty()) apps.take(MAX_FAVORITES) else favorites.mapNotNull { pkg -> apps.find { it.pkg == pkg } }
     val watch = WatchNext.items
+    // Usciti da poco da Moonlight (Home durante lo stream chiude la connessione, Big Picture resta aperto sul PC):
+    // il cursore va su STEAM, così con OK si rientra subito nella stessa sessione
+    val resumePkg = Recent.pkg?.takeIf { pkg ->
+        pkg in LAUNCH_OVERRIDES && System.currentTimeMillis() - Recent.at < 3 * 3600_000L && shown.any { it.pkg == pkg }
+    }
     // Senza Continua a guardare: le ultime app usate al suo posto
     val recents = (listOfNotNull(Recent.pkg?.let { it to Recent.at }) + Recent.others)
         .mapNotNull { (pkg, at) -> apps.find { it.pkg == pkg }?.let { it to at } }.distinctBy { it.first.pkg }.take(3)
@@ -387,14 +392,14 @@ fun HomePage(apps: List<TvApp>, favorites: List<String>, house: House?, ha: HaHo
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
             ) {
                 itemsIndexed(watch) { i, item ->
-                    val first = if (i == 0) Modifier.focusRequester(homeFocus) else Modifier
+                    val first = if (i == 0 && resumePkg == null) Modifier.focusRequester(homeFocus) else Modifier
                     WatchCard(item, apps.find { it.pkg == item.pkg }, first.focusProperties { down = firstDock })
                 }
             }
         } else if (recents.isNotEmpty()) {
             Row(Modifier.padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 recents.forEachIndexed { i, (app, at) ->
-                    val first = if (i == 0) Modifier.focusRequester(homeFocus) else Modifier
+                    val first = if (i == 0 && resumePkg == null) Modifier.focusRequester(homeFocus) else Modifier
                     RecentTile(app, ago(at, now), Modifier.width(240.dp).then(first).focusProperties { down = firstDock })
                 }
             }
@@ -411,8 +416,9 @@ fun HomePage(apps: List<TvApp>, favorites: List<String>, house: House?, ha: HaHo
         ) {
             shown.forEachIndexed { i, app ->
                 var m = if (i == 0) Modifier.focusRequester(firstDock) else Modifier
-                if (i == 0 && title == null) m = m.focusRequester(homeFocus)
-                AppTile(app, Modifier.height(54.dp).then(m))
+                if ((resumePkg == null && i == 0 && title == null) || app.pkg == resumePkg) m = m.focusRequester(homeFocus)
+                // pressione lunga: apre l'app nel modo normale (es. Moonlight con la scelta dell'host invece di Big Picture)
+                AppTile(app, Modifier.height(54.dp).then(m), onLongClick = if (app.pkg in LAUNCH_OVERRIDES) {{ launch(ctx, app.pkg, plain = true) }} else null)
             }
             DockButton(Page.CASA.icon, "Casa", onClick = dock.openCasa, onLongClick = dock.resetCasa, modifier = if (shown.isEmpty()) Modifier.focusRequester(firstDock) else Modifier)
             DockButton(GEAR, "Impostazioni", onClick = dock.openSettings)
@@ -735,10 +741,40 @@ fun loadApps(ctx: Context): List<TvApp> {
         .sortedBy { it.label.lowercase() }
 }
 
-fun launch(ctx: Context, pkg: String) {
+// App che Vetro apre in un modo speciale (OK); con la pressione lunga nel dock si aprono normalmente (plain = true)
+val LAUNCH_OVERRIDES: Map<String, (Context) -> Boolean> = mapOf(
+    "com.limelight" to ::steamBigPicture,
+)
+
+// Moonlight dritto in Steam Big Picture sul PC, senza scegliere l'host. L'host (UUID e nome) non è scritto qui:
+// Moonlight pubblica una scorciatoia per ogni PC con id = UUID e titolo = nome, e Vetro (home di sistema) la può leggere.
+// L'app sul PC si cerca per nome ("Steam Big Picture", quello predefinito di Sunshine) nella lista che Moonlight tiene in memoria.
+// ponytail: si usa il primo PC trovato (ce n'è uno solo); con più PC andrebbe scelto quale.
+fun steamBigPicture(ctx: Context): Boolean {
+    val la = ctx.getSystemService(android.content.pm.LauncherApps::class.java)
+    if (!la.hasShortcutHostPermission()) return false
+    val query = android.content.pm.LauncherApps.ShortcutQuery().setPackage("com.limelight").setQueryFlags(
+        android.content.pm.LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or android.content.pm.LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED,
+    )
+    val host = la.getShortcuts(query, android.os.Process.myUserHandle())
+        ?.firstOrNull { it.id.matches(Regex("[0-9A-Fa-f-]{36}")) } ?: return false
+    ctx.startActivity(
+        Intent(Intent.ACTION_VIEW).setClassName("com.limelight", "com.limelight.ShortcutTrampoline")
+            .putExtra("UUID", host.id)
+            .putExtra("Name", host.shortLabel?.toString().orEmpty())
+            .putExtra("AppName", "Steam Big Picture")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+    )
+    return true
+}
+
+fun launch(ctx: Context, pkg: String, plain: Boolean = false) {
     val pm = ctx.packageManager
-    val intent = pm.getLeanbackLaunchIntentForPackage(pkg) ?: pm.getLaunchIntentForPackage(pkg) ?: return
-    ctx.startActivity(intent)
+    val special = !plain && LAUNCH_OVERRIDES[pkg]?.let { runCatching { it(ctx) }.getOrDefault(false) } == true
+    if (!special) {
+        val intent = pm.getLeanbackLaunchIntentForPackage(pkg) ?: pm.getLaunchIntentForPackage(pkg) ?: return
+        ctx.startActivity(intent)
+    }
     Prefs.setLastApp(ctx, pkg)
     Recent.pkg = pkg
     Recent.at = System.currentTimeMillis()
