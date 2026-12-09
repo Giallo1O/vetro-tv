@@ -106,7 +106,7 @@ fun loadScene(ctx: Context, s: Scene): SceneImages {
 
 // Scena a tutto schermo. visible = false (Vetro dietro un'app) libera le immagini.
 @Composable
-fun SceneBackdrop(scene: Scene, time: String, night: Boolean, weather: String?, visible: Boolean) {
+fun SceneBackdrop(scene: Scene, time: String, night: Boolean, weather: String?, visible: Boolean, shade: Float = 1f) {
     val ctx = LocalContext.current
     val images by produceState<SceneImages?>(null, scene, visible) {
         value = if (visible) withContext(Dispatchers.IO) { runCatching { loadScene(ctx, scene) }.getOrNull() } else null
@@ -121,7 +121,7 @@ fun SceneBackdrop(scene: Scene, time: String, night: Boolean, weather: String?, 
             // Dopo le 21 tutto un po' più scuro, come Couch TV
             if (night) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.28f)))
             // In basso più scuro, per leggere le schede e le app
-            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.55f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.6f))))
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.55f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.6f * shade))))
         }
         WeatherFx(weather)
     }

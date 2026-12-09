@@ -92,6 +92,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
@@ -133,9 +135,22 @@ object Force {
     fun read(i: Intent) {
         i.getStringExtra("weather")?.let { weather = it.ifBlank { null } }
         if (i.hasExtra("scene")) scene = i.getIntExtra("scene", -1)
+        if (i.hasExtra("idle_ms")) Idle.ms = i.getLongExtra("idle_ms", IDLE_MS) // prove: --el idle_ms 10000
     }
 }
+
+// Salvaschermo dentro Vetro: dopo IDLE_MS senza tasti la Home sfuma e restano scena e orologio.
+// Fatto in Vetro e non come salvaschermo di sistema (DreamService) perché quello parte sempre da una finestra nuova:
+// qui il passaggio è una dissolvenza, senza nero.
+const val IDLE_MS = 120_000L
+object Idle {
+    var lastInput by mutableLongStateOf(System.currentTimeMillis())
+    var on by mutableStateOf(false)
+    var ms = IDLE_MS
+    fun touch() { lastInput = System.currentTimeMillis(); on = false }
+}
 const val PLAY = "M7 4v16l13-8z"
+val VOLUME_KEYS = setOf(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE)
 
 // Codici TCL letti dal telecomando il 2026-10-27. Gli altri tasti app (video, TCL Channel, Disney+) li gestisce TCL da sé.
 val REMOTE_APP_KEYS = mapOf(
@@ -177,7 +192,15 @@ class MainActivity : ComponentActivity() {
 
     // Tasti app del telecomando TCL che gestiva la home di Google (ora disattivata).
     // Arrivano solo all'app in primo piano, quindi funzionano quando si è in Vetro.
+    private var swallowUp = false
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // Il volume passa sempre e non sveglia la Home
+        if (event.keyCode in VOLUME_KEYS) return super.dispatchKeyEvent(event)
+        // Salvaschermo acceso: il primo tasto riaccende solo la Home (anche il suo rilascio e la ripetizione si ignorano)
+        if (Idle.on && event.action == KeyEvent.ACTION_DOWN) { Idle.touch(); swallowUp = true; return true }
+        if (swallowUp) { if (event.action == KeyEvent.ACTION_UP) swallowUp = false; return true }
+        Idle.touch()
         val pkg = REMOTE_APP_KEYS[event.keyCode] ?: return super.dispatchKeyEvent(event)
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) launch(this, pkg)
         return true
@@ -187,6 +210,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         Force.read(intent)
+        Idle.touch()
         if (intent.hasCategory(Intent.CATEGORY_HOME)) homePresses.intValue++
     }
 }
@@ -220,6 +244,22 @@ fun App(homePresses: Int, ha: HaHolder) {
     LaunchedEffect(visible, page) {
         while (visible && page == Page.HOME) { delay(SCENE_MS); sceneIndex = (sceneIndex + 1) % SCENES.size }
     }
+    // Salvaschermo: dopo Idle.ms senza tasti, solo con la Home davanti (non a griglia aperta né su Casa)
+    LaunchedEffect(Idle.lastInput, page, appsOpen, visible) {
+        if (page == Page.HOME && !appsOpen && visible) { delay(Idle.ms); Idle.on = true }
+    }
+    // Con la Home davanti lo schermo resta acceso (sennò parte il salvaschermo della TV, con il nero),
+    // ma solo fino al tempo di standby impostato nella TV: dopo, la TV si spegne come prima.
+    LaunchedEffect(Idle.lastInput, page, visible) {
+        val w = (ctx as android.app.Activity).window
+        val keep = android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        if (page != Page.HOME || !visible) { w.clearFlags(keep); return@LaunchedEffect }
+        val sleep = Settings.Secure.getInt(ctx.contentResolver, "sleep_timeout", 20 * 60_000)
+        w.addFlags(keep)
+        if (sleep > 0) { delay(sleep.toLong()); w.clearFlags(keep) }
+    }
+    // Dissolvenza: lenta quando si spegne, veloce quando si riaccende
+    val uiAlpha by animateFloatAsState(if (Idle.on) 0f else 1f, tween(if (Idle.on) 1500 else 300), label = "salvaschermo")
     val toggleFavorite: (TvApp) -> Unit = { app ->
         val message = when {
             app.pkg in favorites -> { favorites = favorites - app.pkg; "${app.label} tolta dalla Home" }
@@ -260,9 +300,10 @@ fun App(homePresses: Int, ha: HaHolder) {
                             night = now.hour >= 21 || now.hour < 6,
                             weather = Force.weather ?: house?.condition,
                             visible = visible,
+                            shade = uiAlpha, // la velatura in basso serve solo a leggere schede e dock
                         )
                         // A griglia aperta la Home sparisce (resta solo la scena dietro)
-                        Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (appsOpen) 0f else 1f }.padding(start = 48.dp, top = 32.dp, end = 48.dp, bottom = 12.dp)) {
+                        Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (appsOpen) 0f else uiAlpha }.padding(start = 48.dp, top = 32.dp, end = 48.dp, bottom = 12.dp)) {
                             HomePage(apps, favorites, house, ha, homeFocus, firstDock, now, dock)
                         }
                         AppsDrawer(appsOpen, apps, favorites, toggleFavorite, close = closeApps)
