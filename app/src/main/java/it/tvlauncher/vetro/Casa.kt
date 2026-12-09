@@ -237,8 +237,10 @@ val HOUSE_JS = """
   var s = h.states, ids = Object.keys(s);
   var lights = ids.filter(function(i){ return i.indexOf('light.') == 0 && s[i].state == 'on' }).length;
   var w = ids.filter(function(i){ return i.indexOf('weather.') == 0 })[0];
-  var t = ids.filter(function(i){ var a = s[i].attributes;
-    return i.indexOf('sensor.') == 0 && a.device_class == 'temperature' && /soggiorno/i.test(i + ' ' + (a.friendly_name || '')) })[0];
+  // temperatura del soggiorno: solo sensori in °C con un valore da stanza (non umidità, non temperature di apparecchi)
+  var t = ids.filter(function(i){ var a = s[i].attributes, v = parseFloat(s[i].state);
+    return i.indexOf('sensor.') == 0 && a.device_class == 'temperature' && /°C/.test(a.unit_of_measurement || '') &&
+      v > 5 && v < 35 && /soggiorno/i.test(i + ' ' + (a.friendly_name || '')) })[0];
   var d = s['binary_sensor.porte_e_finestre'];
   // musica: un media_player che suona, o in pausa da meno di 10 minuti
   var m = ids.filter(function(i){ return i.indexOf('media_player.') == 0 && s[i].state == 'playing' })[0] ||
@@ -731,7 +733,7 @@ const val NAV_JS = """(function(){
 
 @Composable
 fun HaWebView(url: String, tokens: String?, ha: HaHolder, exit: () -> Unit) {
-    ha.exit = exit
+    ha.exit = {} // niente barra laterale: sinistra sul bordo della plancia non fa nulla, si esce con Indietro
     // Indietro: prima naviga all'indietro dentro HA, poi torna alla barra laterale
     BackHandler { if (!ha.back()) exit() }
     // La WebView non viene distrutta all'uscita: resta pronta per il prossimo ingresso

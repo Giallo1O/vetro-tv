@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -82,6 +83,15 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.focusGroup
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
@@ -109,11 +119,10 @@ val Dim = Color.White.copy(alpha = 0.8f)
 
 enum class Page(val label: String, val icon: String) {
     HOME("Home", "M4 5h16v11H4zM8 20h8M12 16v4"),
-    APP("App", "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"),
     CASA("Casa", "M3 10.5 12 3l9 7.5M5 9v12h14V9M10 21v-6h4v6"),
 }
 const val STAR = "M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 16.8l-5.4 2.9 1.1-6.1-4.5-4.2 6.1-.8z"
-const val MAX_FAVORITES = 6 // quante app stanno nella fila in basso della Home
+const val MAX_FAVORITES = 5 // quante app stanno nel dock della Home (con Casa, Impostazioni e 2 scene riempiono la riga)
 const val SCENE_MS = 60_000L // ogni quanto cambia la scena della Home
 
 // Per le prove via adb: am start -n it.tvlauncher.vetro/.MainActivity --es weather rainy --ei scene 2
@@ -187,15 +196,15 @@ fun App(homePresses: Int, ha: HaHolder) {
     val ctx = LocalContext.current
     val apps by produceState(emptyList<TvApp>()) { value = withContext(Dispatchers.IO) { loadApps(ctx) } }
     var page by remember { mutableStateOf(Page.HOME) }
-    val requesters = remember { Page.entries.associateWith { FocusRequester() } }
-    val toSidebar = { requesters.getValue(page).requestFocus() }
+    var appsOpen by remember { mutableStateOf(false) } // griglia di tutte le app: si apre premendo giù dal dock
     var favorites by remember { mutableStateOf(Prefs.favorites(ctx)) }
     var casaKey by remember { mutableIntStateOf(0) } // cambia per ricreare la pagina Casa da zero
     val homeFocus = remember { FocusRequester() } // prima scheda di Continua a guardare (o prima app)
-    // All'accensione app e Continua a guardare arrivano dopo: quando compaiono il cursore ci va (solo sulla Home)
+    val firstDock = remember { FocusRequester() } // prima voce del dock
+    // All'accensione (e tornando da Casa) app e Continua a guardare arrivano dopo: quando compaiono il cursore ci va
     val hasWatch = WatchNext.items.isNotEmpty()
-    LaunchedEffect(hasWatch, apps.isNotEmpty()) {
-        if (page == Page.HOME) { delay(100); runCatching { homeFocus.requestFocus() } }
+    LaunchedEffect(hasWatch, apps.isNotEmpty(), page) {
+        if (page == Page.HOME && !appsOpen) { delay(100); runCatching { homeFocus.requestFocus() } }
     }
     // Stato di casa (meteo, luci, musica) letto dalla plancia già pronta in background, ogni 10 s mentre si è in Home
     var house by remember { mutableStateOf<House?>(null) }
@@ -220,132 +229,90 @@ fun App(homePresses: Int, ha: HaHolder) {
         Prefs.setFavorites(ctx, favorites)
         Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show()
     }
+    var closes by remember { mutableIntStateOf(0) }
+    val closeApps = { appsOpen = false; closes++; Unit }
+    // Chiusa la griglia il cursore torna sul dock, dopo l'animazione (prima la griglia ha ancora il cursore)
+    LaunchedEffect(closes) { if (closes > 0) { delay(400); runCatching { firstDock.requestFocus() } } }
+    val dock = Dock(
+        openApps = { appsOpen = true },
+        openCasa = { page = Page.CASA },
+        // Pressione lunga su Casa: collega un'altra dashboard (ricompare il QR)
+        resetCasa = {
+            Prefs.setHaUrl(ctx, "")
+            ha.release()
+            casaKey++
+            page = Page.CASA
+            Toast.makeText(ctx, "Inquadra il QR per collegare una dashboard", Toast.LENGTH_SHORT).show()
+        },
+        openSettings = { ctx.startActivity(Intent(Settings.ACTION_SETTINGS)) },
+    )
 
     MaterialTheme(colorScheme = darkColorScheme(surface = Color.Transparent, onSurface = Color.White)) {
-        CompositionLocalProvider(LocalContentColor provides Color.White, LocalToSidebar provides toSidebar) {
+        CompositionLocalProvider(LocalContentColor provides Color.White) {
             val now by rememberNow()
             Box(Modifier.fillMaxSize().wallpaper(isDay(now.hour))) {
-                // Home: scena a tutto schermo con l'orologio grande (idea di Couch TV)
-                if (page == Page.HOME) SceneBackdrop(
-                    scene = SCENES[Force.scene.takeIf { it in SCENES.indices } ?: sceneIndex],
-                    time = now.format(TIME),
-                    night = now.hour >= 21 || now.hour < 6,
-                    weather = Force.weather ?: house?.condition,
-                    visible = visible,
-                )
-                Sidebar(
-                    page = page,
-                    requesters = requesters,
-                    onPage = { page = it },
-                    openSettings = { ctx.startActivity(Intent(Settings.ACTION_SETTINGS)) },
-                    resetCasa = {
-                        Prefs.setHaUrl(ctx, "")
-                        ha.release()
-                        casaKey++
-                        page = Page.CASA
-                        Toast.makeText(ctx, "Inquadra il QR per collegare una dashboard", Toast.LENGTH_SHORT).show()
-                    },
-                    modifier = Modifier.align(Alignment.CenterStart).padding(start = 24.dp),
-                )
-                Box(Modifier.fillMaxSize().padding(start = 112.dp, top = 32.dp, end = 40.dp, bottom = 28.dp)) {
-                    when (page) {
-                        Page.HOME -> HomePage(apps, favorites, house, ha, homeFocus, now, openApps = {
-                            page = Page.APP
-                            requesters.getValue(Page.APP).requestFocus()
-                        })
-                        Page.APP -> AppsPage(apps, favorites, toggleFavorite)
-                        Page.CASA -> key(casaKey) { CasaPage(ha, exit = toSidebar) }
+                when (page) {
+                    Page.HOME -> {
+                        // Scena a tutto schermo con l'orologio grande (idea di Couch TV)
+                        SceneBackdrop(
+                            scene = SCENES[Force.scene.takeIf { it in SCENES.indices } ?: sceneIndex],
+                            time = now.format(TIME),
+                            night = now.hour >= 21 || now.hour < 6,
+                            weather = Force.weather ?: house?.condition,
+                            visible = visible,
+                        )
+                        // A griglia aperta la Home sparisce (resta solo la scena dietro)
+                        Box(Modifier.fillMaxSize().graphicsLayer { alpha = if (appsOpen) 0f else 1f }.padding(start = 48.dp, top = 32.dp, end = 48.dp, bottom = 12.dp)) {
+                            HomePage(apps, favorites, house, ha, homeFocus, firstDock, now, dock)
+                        }
+                        AppsDrawer(appsOpen, apps, favorites, toggleFavorite, close = closeApps)
                     }
+                    // Indietro dalla plancia torna alla Home
+                    Page.CASA -> Box(Modifier.fillMaxSize().padding(24.dp)) { key(casaKey) { CasaPage(ha, exit = { page = Page.HOME }) } }
                 }
             }
         }
     }
-    // All'avvio e a ogni pressione del tasto Home: pagina Home, cursore su "Apri" (o "Tutte le app" se non c'è
-    // un'ultima app). Prima la voce Home della barra come riserva, finché la pagina non è disegnata.
+    // All'avvio e a ogni pressione del tasto Home: pagina Home, griglia chiusa, cursore sulla prima scheda
     LaunchedEffect(homePresses) {
         page = Page.HOME
-        requesters.getValue(Page.HOME).requestFocus()
+        appsOpen = false
         delay(100)
         runCatching { homeFocus.requestFocus() }
         // Qualche secondo dopo la Home (quando la TV è libera) preparo la plancia di Casa
         delay(3000)
         ha.preload(Prefs.haUrl(ctx))
     }
-    // Un launcher non si chiude con Indietro: torna alla Home (su Casa decide la pagina Casa)
+    // Un launcher non si chiude con Indietro: chiude la griglia delle app o torna alla prima scheda (su Casa decide la pagina Casa)
     BackHandler(enabled = page != Page.CASA) {
-        page = Page.HOME
-        requesters.getValue(Page.HOME).requestFocus()
+        if (appsOpen) closeApps() else runCatching { homeFocus.requestFocus() }
     }
 }
 
-// Riporta il cursore sulla voce della pagina aperta. La usano i riquadri sul bordo sinistro:
-// la ricerca automatica di Compose sceglierebbe la voce più vicina (o, dalle file, non la trova al primo colpo).
-val LocalToSidebar = staticCompositionLocalOf<() -> Unit> { {} }
+// Azioni del dock in basso
+class Dock(val openApps: () -> Unit, val openCasa: () -> Unit, val resetCasa: () -> Unit, val openSettings: () -> Unit)
 
-fun Modifier.leftEdge(enabled: Boolean, toSidebar: () -> Unit) = if (!enabled) this else onPreviewKeyEvent { e ->
-    if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionLeft) { toSidebar(); true } else false
-}
-
+// Tutte le app: sale da sotto sopra la scena. Su dalla prima fila (o Indietro) la richiude.
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun Sidebar(
-    page: Page,
-    requesters: Map<Page, FocusRequester>,
-    onPage: (Page) -> Unit,
-    openSettings: () -> Unit,
-    resetCasa: () -> Unit,
-    modifier: Modifier,
-) {
-    // La pagina cambia solo spostandosi su/giù tra le voci della barra (tasto premuto mentre il cursore è già nella barra):
-    // se il cursore ci arriva da fuori (dal contenuto) resta la pagina aperta.
-    val lastKey = remember { longArrayOf(0L) }
-    Column(
-        modifier.glass(RoundedCornerShape(28.dp)).padding(horizontal = 9.dp, vertical = 10.dp)
-            .onPreviewKeyEvent { e ->
-                if (e.type == KeyEventType.KeyDown && (e.key == Key.DirectionUp || e.key == Key.DirectionDown)) lastKey[0] = System.currentTimeMillis()
-                false
-            },
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Page.entries.forEach { p ->
-            SideButton(
-                p.label, p.icon, selected = p == page, onClick = { onPage(p) },
-                // Come Google TV: basta spostarsi su una voce per cambiare pagina
-                modifier = Modifier.focusRequester(requesters.getValue(p)).onFocusChanged { if (it.isFocused && (p == page || System.currentTimeMillis() - lastKey[0] < 400)) onPage(p) },
-                // Pressione lunga su Casa: collega un'altra dashboard (ricompare il QR)
-                onLongClick = if (p == Page.CASA) resetCasa else null,
-            )
+fun AppsDrawer(open: Boolean, apps: List<TvApp>, favorites: List<String>, toggleFavorite: (TvApp) -> Unit, close: () -> Unit) {
+    AnimatedVisibility(open, enter = slideInVertically(tween(250)) { it / 4 } + fadeIn(tween(250)), exit = slideOutVertically(tween(250)) { it / 4 } + fadeOut(tween(250))) {
+        val first = remember { FocusRequester() }
+        Box(
+            Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f))
+                // il cursore resta nella griglia: non scappa sulle schede della Home che stanno sotto
+                .focusGroup().focusProperties { exit = { FocusRequester.Cancel } }
+                .padding(start = 48.dp, top = 28.dp, end = 48.dp),
+        ) {
+            AppsPage(apps, favorites, toggleFavorite, first, onTop = close)
         }
-        SideButton("Impostazioni", GEAR, selected = false, onClick = openSettings)
+        LaunchedEffect(Unit) { delay(50); runCatching { first.requestFocus() } }
     }
 }
 
 @Composable
-fun SideButton(
-    label: String, icon: String, selected: Boolean, onClick: () -> Unit,
-    modifier: Modifier = Modifier, onLongClick: (() -> Unit)? = null,
-) {
-    val vector = remember(icon) { strokeIcon(icon) }
-    Surface(
-        onClick = onClick,
-        onLongClick = onLongClick,
-        modifier = modifier.size(44.dp),
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(15.dp)),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (selected) GlassFocused else Color.Transparent,
-            contentColor = Color.White,
-            focusedContainerColor = Color.White,
-            focusedContentColor = Color.Black,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.08f),
-    ) {
-        Icon(vector, contentDescription = label, modifier = Modifier.align(Alignment.Center).size(22.dp))
-    }
-}
-
-@Composable
-fun HomePage(apps: List<TvApp>, favorites: List<String>, house: House?, ha: HaHolder, homeFocus: FocusRequester, now: LocalDateTime, openApps: () -> Unit) {
+fun HomePage(apps: List<TvApp>, favorites: List<String>, house: House?, ha: HaHolder, homeFocus: FocusRequester, firstDock: FocusRequester, now: LocalDateTime, dock: Dock) {
     val ctx = LocalContext.current
-    val toSidebar = LocalToSidebar.current
     val day = isDay(now.hour)
     // Le preferite nell'ordine in cui sono state aggiunte; se non ce ne sono, le prime in ordine alfabetico
     val shown = if (favorites.isEmpty()) apps.take(MAX_FAVORITES) else favorites.mapNotNull { pkg -> apps.find { it.pkg == pkg } }
@@ -360,42 +327,51 @@ fun HomePage(apps: List<TvApp>, favorites: List<String>, house: House?, ha: HaHo
             val date = now.format(DATE).replaceFirstChar { it.uppercase() }
             val rest = listOfNotNull(house?.weather?.text) + (house?.chips?.map { it.text } ?: emptyList())
             Text(date, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, style = shadow, maxLines = 1)
-            if (rest.isNotEmpty()) Text("  ·  " + rest.joinToString("  ·  "), fontSize = 16.sp, color = Dim, style = shadow, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
-            Spacer(Modifier.weight(1f))
+            // tutto lo spazio libero al testo (la musica sta a destra); se non basta, puntini
+            Text(if (rest.isEmpty()) "" else "  ·  " + rest.joinToString("  ·  "), fontSize = 16.sp, color = Dim, style = shadow, maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             house?.playing?.let { NowPlaying(it, ha) }
         }
         Spacer(Modifier.weight(1f))
-        val firstDock = remember { FocusRequester() }
         val title = if (watch.isNotEmpty()) "Continua a guardare" else if (recents.isNotEmpty()) "Usate di recente" else null
         title?.let { Text(it, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, style = shadow, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)) }
         if (watch.isNotEmpty()) {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)) {
+            // Margine attorno alle schede: la scheda selezionata si ingrandisce e col bordo uscirebbe dalla fila (tagliata a sinistra)
+            LazyRow(
+                Modifier.offset(x = (-8).dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            ) {
                 itemsIndexed(watch) { i, item ->
                     val first = if (i == 0) Modifier.focusRequester(homeFocus) else Modifier
-                    WatchCard(item, apps.find { it.pkg == item.pkg }, first.focusProperties { down = firstDock }.leftEdge(i == 0, toSidebar))
+                    WatchCard(item, apps.find { it.pkg == item.pkg }, first.focusProperties { down = firstDock })
                 }
             }
         } else if (recents.isNotEmpty()) {
             Row(Modifier.padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 recents.forEachIndexed { i, (app, at) ->
                     val first = if (i == 0) Modifier.focusRequester(homeFocus) else Modifier
-                    RecentTile(app, ago(at, now), Modifier.width(240.dp).then(first).focusProperties { down = firstDock }.leftEdge(i == 0, toSidebar))
+                    RecentTile(app, ago(at, now), Modifier.width(240.dp).then(first).focusProperties { down = firstDock })
                 }
             }
         }
         Spacer(Modifier.height(18.dp))
-        // In basso: le app preferite, Tutte le app, le scene di casa (la più adatta all'ora per prima)
+        // In basso: app preferite, Casa, Impostazioni, scene di casa (la più adatta all'ora per prima).
+        // Giù dal dock apre tutte le app.
         Row(
-            Modifier.glass(RoundedCornerShape(22.dp)).padding(10.dp),
+            Modifier.glass(RoundedCornerShape(22.dp)).padding(10.dp).onPreviewKeyEvent { e ->
+                if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionDown) { dock.openApps(); true } else false
+            },
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             shown.forEachIndexed { i, app ->
                 var m = if (i == 0) Modifier.focusRequester(firstDock) else Modifier
                 if (i == 0 && title == null) m = m.focusRequester(homeFocus)
-                AppTile(app, Modifier.height(54.dp).then(m).leftEdge(i == 0, toSidebar))
+                AppTile(app, Modifier.height(54.dp).then(m))
             }
-            DockButton(Page.APP.icon, "Tutte le app", onClick = openApps, modifier = if (shown.isEmpty()) Modifier.focusRequester(firstDock) else Modifier)
+            DockButton(Page.CASA.icon, "Casa", onClick = dock.openCasa, onLongClick = dock.resetCasa, modifier = if (shown.isEmpty()) Modifier.focusRequester(firstDock) else Modifier)
+            DockButton(GEAR, "Impostazioni", onClick = dock.openSettings)
             house?.let { h ->
                 val order = if (day) DAY_SCENES else NIGHT_SCENES
                 h.scenes.filter { it.first in order }.sortedBy { order.indexOf(it.first) }.forEach { (id, name) ->
@@ -405,6 +381,10 @@ fun HomePage(apps: List<TvApp>, favorites: List<String>, house: House?, ha: HaHo
                     })
                 }
             }
+        }
+        Row(Modifier.align(Alignment.CenterHorizontally).padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(remember { strokeIcon("M6 9l6 6 6-6") }, null, tint = Dim, modifier = Modifier.size(14.dp))
+            Text("Tutte le app", fontSize = 12.sp, color = Dim, style = shadow)
         }
     }
 }
@@ -434,8 +414,8 @@ fun WatchCard(item: WatchItem, app: TvApp?, modifier: Modifier) {
 
 // Pulsante quadrato del dock (Tutte le app, scene di casa)
 @Composable
-fun DockButton(icon: String, label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    GlassTile(onClick = onClick, modifier = modifier.size(54.dp), shape = RoundedCornerShape(14.dp)) {
+fun DockButton(icon: String, label: String, onClick: () -> Unit, modifier: Modifier = Modifier, onLongClick: (() -> Unit)? = null) {
+    GlassTile(onClick = onClick, onLongClick = onLongClick, modifier = modifier.size(54.dp), shape = RoundedCornerShape(14.dp)) {
         Icon(remember(icon) { strokeIcon(icon) }, label, modifier = Modifier.align(Alignment.Center).size(24.dp))
     }
 }
@@ -544,27 +524,30 @@ fun ago(at: Long, now: LocalDateTime): String? {
 }
 
 @Composable
-fun AppsPage(apps: List<TvApp>, favorites: List<String>, toggleFavorite: (TvApp) -> Unit) {
-    val toSidebar = LocalToSidebar.current
+fun AppsPage(apps: List<TvApp>, favorites: List<String>, toggleFavorite: (TvApp) -> Unit, first: FocusRequester, onTop: () -> Unit) {
+    // Su dalla prima fila: si torna alla Home
+    val up = Modifier.onPreviewKeyEvent { e -> if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionUp) { onTop(); true } else false }
     Column {
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("Tutte le app", fontSize = 28.sp, fontWeight = FontWeight.Bold)
-            Text("Tieni premuto OK per aggiungere o togliere un'app dalla Home", fontSize = 14.sp, color = Dim)
+            Text("Tieni premuto OK per aggiungere o togliere un'app dalla Home  ·  Su per tornare", fontSize = 14.sp, color = Dim)
         }
         Column(
             Modifier.verticalScroll(rememberScrollState()).padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            apps.chunked(4).forEach { row ->
+            apps.chunked(5).forEachIndexed { r, row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     row.forEachIndexed { i, app ->
+                        var m = if (r == 0) up else Modifier
+                        if (r == 0 && i == 0) m = m.focusRequester(first)
                         AppTile(
-                            app, Modifier.weight(1f).leftEdge(i == 0, toSidebar),
+                            app, Modifier.weight(1f).then(m),
                             favorite = app.pkg in favorites,
                             onLongClick = { toggleFavorite(app) },
                         )
                     }
-                    repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                    repeat(5 - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
         }

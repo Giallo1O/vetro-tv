@@ -39,13 +39,14 @@ La release è firmata con la chiave di debug locale (`tools/android-user`): va b
 Indirizzo della dashboard HA senza digitarlo sulla TV:
 `adb shell am start -S -n it.tvlauncher.vetro/.MainActivity --es ha_url "http://<IP_HA>:8123/<dashboard>"`
 
-App preferite della Home: nella pagina App tenere premuto OK su un'app per aggiungerla o toglierla (max 6, nell'ordine di aggiunta). Sono salvate nell'app; `adb shell pm clear it.tvlauncher.vetro` azzera preferite e indirizzo HA.
+App preferite della Home: nella griglia di tutte le app (giù dal dock) tenere premuto OK su un'app per aggiungerla o toglierla (max 5, nell'ordine di aggiunta). Sono salvate nell'app; `adb shell pm clear it.tvlauncher.vetro` azzera preferite e indirizzo HA.
 
 ## Home a scene (dal 2026-12-09)
 Ispirata a [Couch TV](https://github.com/Seagey/couch-tv): scena a tutto schermo con un grande orologio "di vetro", lo scenario ritagliato davanti alle cifre, la scena che cambia ogni minuto (`SCENE_MS`) e dopo le 21 tutto un po' più scuro.
 - **Continua a guardare**: la lista Watch Next di Android TV (Netflix, Prime, Moonfin, Jellyfin...), massimo 4 per app; lo stesso episodio da due app compare una volta sola. Serve il permesso `READ_TV_LISTINGS` (chiesto al primo avvio, o con `pm grant` come sopra). Senza elementi compaiono le ultime app usate.
 - **Pioggia e neve** sullo schermo quando il meteo di Home Assistant dice pioggia/temporale/neve. La scena ferma è disegnata una volta in un livello a parte: con le gocce si resta a 60 fotogrammi al secondo.
-- In basso: app preferite, Tutte le app, scene di casa (script HA).
+- Niente barra laterale (dal 2026-12-09): tutto nel dock in basso, cioè app preferite, Casa (plancia HA; pressione lunga = collega un'altra dashboard), Impostazioni della TV, scene di casa (script HA).
+- **Tutte le app**: premendo giù dal dock sale la griglia; su dalla prima fila o Indietro la richiude e il cursore torna sul dock. Da Casa si torna alla Home con Indietro.
 - Prove: `adb shell am start -n it.tvlauncher.vetro/.MainActivity --ei scene 2 --es weather rainy` (scena 0-4, meteo `rainy`/`pouring`/`snowy`; `--ei scene -1 --es weather ""` torna normale).
 
 Codice: `Scene.kt` (scene, meteo, Watch Next), `MainActivity.kt` (pagine e Home), `Casa.kt` (Home Assistant).
