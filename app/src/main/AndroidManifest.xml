@@ -18,6 +18,8 @@
     </queries>
     <!-- "Continua a guardare": lista Watch Next di Android TV (permesso chiesto al primo avvio) -->
     <uses-permission android:name="android.permission.READ_TV_LISTINGS" />
+    <!-- Avvisi di Home Assistant sopra le altre app (concesso via adb: appops set ... SYSTEM_ALERT_WINDOW allow) -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <!-- usesCleartextTraffic: Home Assistant in casa risponde in http -->
     <application

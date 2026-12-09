@@ -169,6 +169,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // Indirizzo HA impostabile anche via adb: am start -n ... --es ha_url "http://..."
         intent.getStringExtra("ha_url")?.let { Prefs.setHaUrl(this, it) }
+        // Codice per gli avvisi di HA, impostabile solo via adb: am start -n ... --es notify_token "<codice>"
+        intent.getStringExtra("notify_token")?.let { Prefs.setNotifyToken(this, it) }
+        Notify.start(this)
         Recent.pkg = Prefs.lastApp(this)
         Force.read(intent)
         // "Continua a guardare" legge la lista Watch Next di Android: la chiede una volta sola

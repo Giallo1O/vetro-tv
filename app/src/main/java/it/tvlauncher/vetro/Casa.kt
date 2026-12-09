@@ -87,6 +87,10 @@ object Prefs {
     // Ultima app aperta da Vetro, per la card "Riprendi"
     fun lastApp(c: Context) = prefs(c).getString("last_app", null)
     fun setLastApp(c: Context, pkg: String) = prefs(c).edit().putString("last_app", pkg).apply()
+
+    // Codice segreto per gli avvisi di Home Assistant (Notify.kt): solo sulla TV
+    fun notifyToken(c: Context) = prefs(c).getString("notify_token", "").orEmpty()
+    fun setNotifyToken(c: Context, t: String) = prefs(c).edit().putString("notify_token", t.trim()).apply()
 }
 
 @Composable
