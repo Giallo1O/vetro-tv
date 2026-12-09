@@ -184,6 +184,10 @@ class HaHolder(private val context: Context) {
     fun view(url: String, tokens: String?): WebView {
         if (tokens != null || web == null || loadedUrl != url) load(url, tokens)
         android.util.Log.i("Vetro", "vetro-kiosk: Casa aperta")
+        // All'apertura la WebView prende il cursore e la pagina mette in focus il primo elemento (il titolo),
+        // scorrendo un po': il titolo restava tagliato in alto con un bordo. Tolgo il focus e torno in cima,
+        // subito e di nuovo dopo il caricamento (a freddo la plancia arriva dopo qualche secondo).
+        for (ms in longArrayOf(300, 1500, 4000)) main.postDelayed({ web?.evaluateJavascript(TOP_JS, null) }, ms)
         return web!!.also { (it.parent as? ViewGroup)?.removeView(it) }
     }
 
@@ -601,6 +605,15 @@ class SetupServer(
         .err{color:#ffb4a8}
         </style></head><body><main><h1>$title</h1>$content</main></body></html>"""
 }
+
+// Cursore tolto e pagina in cima (vedi HaHolder.view); scrive nel log cosa trova, per capire se serve ancora
+const val TOP_JS = """(function(){
+  var a = document.activeElement;
+  while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+  if (window.scrollY > 0 || (a && a !== document.body)) console.log('vetro-kiosk: in cima (scrollY ' + Math.round(window.scrollY) + ', focus ' + (a ? a.tagName : '-') + ')');
+  if (a && a !== document.body && a.blur) { a.style.outline = ''; a.blur(); }
+  window.scrollTo(0, 0);
+})();"""
 
 // Solo la plancia, come un kiosk:
 // - barra laterale: impostazione ufficiale di HA "nascondi sempre la barra laterale" (per dispositivo, in localStorage)

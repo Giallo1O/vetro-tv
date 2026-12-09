@@ -132,10 +132,12 @@ const val SCENE_MS = 60_000L // ogni quanto cambia la scena della Home
 object Force {
     var weather by mutableStateOf<String?>(null)
     var scene by mutableIntStateOf(-1)
+    var casa by mutableIntStateOf(0)
     fun read(i: Intent) {
         i.getStringExtra("weather")?.let { weather = it.ifBlank { null } }
         if (i.hasExtra("scene")) scene = i.getIntExtra("scene", -1)
         if (i.hasExtra("idle_ms")) Idle.ms = i.getLongExtra("idle_ms", IDLE_MS) // prove: --el idle_ms 10000
+        if (i.getStringExtra("page") == "casa") casa++ // prove: --es page casa
     }
 }
 
@@ -246,6 +248,7 @@ fun App(homePresses: Int, ha: HaHolder) {
     LaunchedEffect(hasWatch, apps.isNotEmpty(), page, Recent.pkg) { // Recent.pkg: tornando da Moonlight il cursore va su STEAM
         if (page == Page.HOME && !appsOpen) { delay(100); runCatching { homeFocus.requestFocus() } }
     }
+    LaunchedEffect(Force.casa) { if (Force.casa > 0) { delay(300); page = Page.CASA } }
     // Stato di casa (meteo, luci, musica) letto dalla plancia già pronta in background, ogni 10 s mentre si è in Home
     var house by remember { mutableStateOf<House?>(null) }
     LaunchedEffect(page) {
