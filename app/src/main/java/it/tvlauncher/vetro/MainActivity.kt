@@ -640,6 +640,29 @@ fun strokeIcon(d: String) = ImageVector.Builder(
 
 class TvApp(val label: String, val pkg: String, val banner: ImageBitmap?, val icon: ImageBitmap?)
 
+// Banner sostituiti da Vetro (solo qui dentro, il resto della TV non cambia).
+// Moonlight si usa per i giochi di Steam: banner in stile Steam col logo preso da Steam Link, se installato.
+val BANNER_OVERRIDES: Map<String, (Context) -> ImageBitmap?> = mapOf(
+    "com.limelight" to { ctx -> steamBanner(ctx) },
+)
+
+fun steamBanner(ctx: Context): ImageBitmap? = runCatching {
+    val logo = ctx.packageManager.getApplicationIcon("com.valvesoftware.steamlink").toBitmap(112, 112)
+    val bmp = android.graphics.Bitmap.createBitmap(320, 180, android.graphics.Bitmap.Config.ARGB_8888)
+    val c = android.graphics.Canvas(bmp)
+    val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    // blu scuro di Steam, sfumato in diagonale
+    p.shader = android.graphics.LinearGradient(0f, 0f, 320f, 180f, 0xFF171A21.toInt(), 0xFF2A475E.toInt(), android.graphics.Shader.TileMode.CLAMP)
+    c.drawRect(0f, 0f, 320f, 180f, p)
+    p.shader = null
+    c.drawBitmap(logo, 28f, 34f, p)
+    p.color = android.graphics.Color.WHITE
+    p.textSize = 42f
+    p.typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+    c.drawText("STEAM", 156f, 104f, p)
+    bmp.asImageBitmap()
+}.getOrNull()
+
 fun loadApps(ctx: Context): List<TvApp> {
     val pm = ctx.packageManager
     val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)
@@ -651,7 +674,7 @@ fun loadApps(ctx: Context): List<TvApp> {
             TvApp(
                 label = ri.loadLabel(pm).toString(),
                 pkg = info.packageName,
-                banner = banner?.toBitmap(320, 180)?.asImageBitmap(),
+                banner = BANNER_OVERRIDES[info.packageName]?.invoke(ctx) ?: banner?.toBitmap(320, 180)?.asImageBitmap(),
                 icon = if (banner == null) ri.loadIcon(pm).toBitmap(96, 96).asImageBitmap() else null,
             )
         }
