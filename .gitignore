@@ -1,0 +1,10 @@
+# Strumenti portabili (JDK, SDK, Gradle, chiavi locali): restano sul PC, non nel repository
+tools/
+downloads/
+# Build
+app/build/
+app/.gradle/
+app/.kotlin/
+*.apk
+local.properties
+.idea/

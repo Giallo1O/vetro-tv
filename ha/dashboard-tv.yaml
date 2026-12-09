@@ -1,0 +1,123 @@
+# Dashboard "TV" per Vetro (mockup "5 · Casa – dashboard Home Assistant").
+# Dove: Impostazioni → Plance → + Aggiungi plancia → Nuova plancia da zero → Titolo "TV", URL dashboard-tv
+#       → apri la plancia → matita → menu ⋮ → Editor di configurazione grezza → incolla tutto → Salva.
+# Una sola vista: in Vetro l'intestazione è nascosta, quindi le schede delle viste non si vedrebbero.
+# SEGNAPOSTO da sostituire (cerca "SEGNAPOSTO"):
+#   weather.casa, light.led_tv, light.luce_camera, light.luce_cucina, light.ufficio,
+#   sensor.soggiorno_temperatura, sensor.soggiorno_umidita
+# Da creare prima: gli script (scene-script.yaml) e i gruppi binary_sensor.porte_e_finestre e binary_sensor.server_di_casa.
+# OK sul telecomando = accende/spegne (tap_action: toggle); per gli script lo avvia.
+
+title: TV
+views:
+  - title: Casa
+    path: casa
+    type: sections
+    max_columns: 4
+    sections:
+      # ---------- Saluto ----------
+      - type: grid
+        column_span: 4
+        cards:
+          - type: heading
+            heading: Ciao Andrea
+            heading_style: title
+            badges:
+              - type: entity
+                entity: weather.casa # SEGNAPOSTO meteo
+                show_state: true
+                show_icon: true
+          - type: markdown
+            text_only: true
+            content: >-
+              {% set luci = ['light.led_tv', 'light.luce_camera', 'light.luce_cucina', 'light.ufficio'] %}
+              {% set accese = luci | select('is_state', 'on') | list | count %}
+              {{ 'Tutto tranquillo in casa' if is_state('binary_sensor.porte_e_finestre', 'off') else 'Attenzione: qualcosa è aperto' }}
+              · {{ accese }} {{ 'luce accesa' if accese == 1 else 'luci accese' }}
+
+      # ---------- Scene ----------
+      - type: grid
+        column_span: 4
+        cards:
+          - type: heading
+            heading: Scene
+            heading_style: subtitle
+          - type: tile
+            entity: script.film
+            name: Film
+            icon: mdi:movie-open
+            tap_action: { action: toggle }
+            grid_options: { columns: 3, rows: 1 }
+          - type: tile
+            entity: script.cena
+            name: Cena
+            icon: mdi:silverware-fork-knife
+            tap_action: { action: toggle }
+            grid_options: { columns: 3, rows: 1 }
+          - type: tile
+            entity: script.buonanotte
+            name: Buonanotte
+            icon: mdi:weather-night
+            tap_action: { action: toggle }
+            grid_options: { columns: 3, rows: 1 }
+          - type: tile
+            entity: script.esco_di_casa
+            name: Esco di casa
+            icon: mdi:door-open
+            tap_action: { action: toggle }
+            grid_options: { columns: 3, rows: 1 }
+
+      # ---------- Luci ----------
+      - type: grid
+        column_span: 4
+        cards:
+          - type: heading
+            heading: Luci
+            heading_style: subtitle
+          - type: tile
+            entity: light.led_tv # SEGNAPOSTO
+            name: Led TV
+            tap_action: { action: toggle }
+            grid_options: { columns: 3, rows: 2 }
+          - type: tile
+            entity: light.luce_camera # SEGNAPOSTO
+            name: Luce camera
+            tap_action: { action: toggle }
+            grid_options: { columns: 3, rows: 2 }
+          - type: tile
+            entity: light.luce_cucina # SEGNAPOSTO
+            name: Luce cucina
+            tap_action: { action: toggle }
+            grid_options: { columns: 3, rows: 2 }
+          - type: tile
+            entity: light.ufficio # SEGNAPOSTO
+            name: Ufficio
+            tap_action: { action: toggle }
+            grid_options: { columns: 3, rows: 2 }
+
+      # ---------- Casa ----------
+      - type: grid
+        column_span: 4
+        cards:
+          - type: heading
+            heading: Casa
+            heading_style: subtitle
+          - type: tile
+            entity: sensor.soggiorno_temperatura # SEGNAPOSTO
+            name: Soggiorno
+            icon: mdi:thermometer
+            grid_options: { columns: 2, rows: 2 }
+          - type: tile
+            entity: sensor.soggiorno_umidita # SEGNAPOSTO (togli questa card se il sensore non misura l'umidità)
+            name: Umidità
+            icon: mdi:water-percent
+            grid_options: { columns: 2, rows: 2 }
+          - type: tile
+            entity: binary_sensor.porte_e_finestre
+            name: Porte e finestre
+            grid_options: { columns: 4, rows: 2 }
+          - type: tile
+            entity: binary_sensor.server_di_casa
+            name: Server di casa
+            icon: mdi:server
+            grid_options: { columns: 4, rows: 2 }

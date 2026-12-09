@@ -1,0 +1,712 @@
+package it.tvlauncher.vetro
+
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.view.KeyEvent
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.key
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.graphics.drawable.toBitmap
+import androidx.tv.material3.Border
+import androidx.tv.material3.ClickableSurfaceDefaults
+import androidx.tv.material3.Icon
+import androidx.tv.material3.LocalContentColor
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Surface
+import androidx.tv.material3.Text
+import androidx.tv.material3.darkColorScheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+// Vetro "finto": pannelli semitrasparenti sopra uno sfondo già sfumato.
+// Niente sfocatura calcolata dal vivo: la TV ha 1,8 GB di RAM e una GPU debole.
+val Glass = Color.White.copy(alpha = 0.11f)
+val GlassFocused = Color.White.copy(alpha = 0.28f)
+val GlassEdge = Color.White.copy(alpha = 0.26f)
+val Dim = Color.White.copy(alpha = 0.8f)
+
+enum class Page(val label: String, val icon: String) {
+    HOME("Home", "M4 5h16v11H4zM8 20h8M12 16v4"),
+    APP("App", "M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"),
+    CASA("Casa", "M3 10.5 12 3l9 7.5M5 9v12h14V9M10 21v-6h4v6"),
+    SEERR("Seerr", "M4 7h16v10H4zM9 7v10M4 12h2M4 9.5h2M4 14.5h2"),
+}
+const val STAR = "M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6.1L12 16.8l-5.4 2.9 1.1-6.1-4.5-4.2 6.1-.8z"
+const val MAX_FAVORITES = 5 // quante app stanno nella fila della Home
+const val PLAY = "M7 4v16l13-8z"
+
+// Codici TCL letti dal telecomando il 2026-10-27. Gli altri tasti app (video, TCL Channel, Disney+) li gestisce TCL da sé.
+val REMOTE_APP_KEYS = mapOf(
+    4062 to "com.netflix.ninja",                  // Netflix
+    4099 to "com.amazon.amazonvideo.livingroom",  // Prime Video
+    4065 to "com.google.android.youtube.tv",      // YouTube
+)
+// Ingranaggio (forma dell'icona "settings" di Lucide, licenza ISC)
+const val GEAR = "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2zM12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z"
+
+class MainActivity : ComponentActivity() {
+    private val homePresses = mutableIntStateOf(0)
+    private val ha by lazy { HaHolder(this) }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Indirizzo HA impostabile anche via adb: am start -n ... --es ha_url "http://..."
+        intent.getStringExtra("ha_url")?.let { Prefs.setHaUrl(this, it) }
+        Recent.pkg = Prefs.lastApp(this)
+        setContent { App(homePresses.intValue, ha) }
+    }
+
+    // Ogni ritorno su Vetro (Home, Indietro, accensione): aggiorno l'ultima app usata
+    override fun onResume() {
+        super.onResume()
+        Recent.refresh(this)
+    }
+
+    // Android chiede memoria mentre Vetro è in background (es. durante un film): libero la plancia.
+    // Si riprepara da sola al ritorno in Home.
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_BACKGROUND) ha.release()
+    }
+
+    // Tasti app del telecomando TCL che gestiva la home di Google (ora disattivata).
+    // Arrivano solo all'app in primo piano, quindi funzionano quando si è in Vetro.
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val pkg = REMOTE_APP_KEYS[event.keyCode] ?: return super.dispatchKeyEvent(event)
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) launch(this, pkg)
+        return true
+    }
+
+    // Tasto Home premuto mentre Vetro è già aperto: torna alla pagina Home
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.hasCategory(Intent.CATEGORY_HOME)) homePresses.intValue++
+    }
+}
+
+@Composable
+fun App(homePresses: Int, ha: HaHolder) {
+    val ctx = LocalContext.current
+    val apps by produceState(emptyList<TvApp>()) { value = withContext(Dispatchers.IO) { loadApps(ctx) } }
+    var page by remember { mutableStateOf(Page.HOME) }
+    val requesters = remember { Page.entries.associateWith { FocusRequester() } }
+    val toSidebar = { requesters.getValue(page).requestFocus() }
+    var favorites by remember { mutableStateOf(Prefs.favorites(ctx)) }
+    var casaKey by remember { mutableIntStateOf(0) } // cambia per ricreare la pagina Casa da zero
+    val homeFocus = remember { FocusRequester() } // "Apri" nella Home
+    // All'accensione l'elenco delle app arriva dopo: quando compare "Apri" il cursore ci si sposta (solo appena aperta la Home)
+    val hasRecent = apps.any { it.pkg == Recent.pkg }
+    LaunchedEffect(hasRecent) {
+        if (hasRecent && page == Page.HOME) { delay(100); runCatching { homeFocus.requestFocus() } }
+    }
+    val toggleFavorite: (TvApp) -> Unit = { app ->
+        val message = when {
+            app.pkg in favorites -> { favorites = favorites - app.pkg; "${app.label} tolta dalla Home" }
+            favorites.size >= MAX_FAVORITES -> "In Home ci stanno $MAX_FAVORITES app: togline una prima"
+            else -> { favorites = favorites + app.pkg; "${app.label} aggiunta alla Home" }
+        }
+        Prefs.setFavorites(ctx, favorites)
+        Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show()
+    }
+
+    MaterialTheme(colorScheme = darkColorScheme(surface = Color.Transparent, onSurface = Color.White)) {
+        CompositionLocalProvider(LocalContentColor provides Color.White, LocalToSidebar provides toSidebar) {
+            // Home Hero: la parte alta prende il colore dell'ultima app
+            val recent = apps.find { it.pkg == Recent.pkg }
+            val big = remember(recent?.pkg) { recent?.let { bigBanner(ctx, it.pkg) } }
+            val accent = remember(big) { big?.let { accentOf(it) } ?: Color(0xFF1AA59A) }
+            val now by rememberNow()
+            Box(Modifier.fillMaxSize().wallpaper(isDay(now.hour))) {
+                if (page == Page.HOME) Box(Modifier.fillMaxSize().drawBehind {
+                    val c = Offset(size.width * 0.72f, size.height * 0.15f)
+                    drawRect(Brush.radialGradient(listOf(accent.copy(alpha = 0.6f), Color.Transparent), c, size.width * 0.55f))
+                })
+                Sidebar(
+                    page = page,
+                    requesters = requesters,
+                    onPage = { page = it },
+                    openSettings = { ctx.startActivity(Intent(Settings.ACTION_SETTINGS)) },
+                    resetCasa = {
+                        Prefs.setHaUrl(ctx, "")
+                        ha.release()
+                        casaKey++
+                        page = Page.CASA
+                        Toast.makeText(ctx, "Inquadra il QR per collegare una dashboard", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.align(Alignment.CenterStart).padding(start = 24.dp),
+                )
+                Box(Modifier.fillMaxSize().padding(start = 112.dp, top = 32.dp, end = 40.dp, bottom = 28.dp)) {
+                    when (page) {
+                        Page.HOME -> HomePage(recent, big, apps, favorites, ha, homeFocus, openApps = {
+                            page = Page.APP
+                            requesters.getValue(Page.APP).requestFocus()
+                        })
+                        Page.APP -> AppsPage(apps, favorites, toggleFavorite)
+                        Page.CASA -> key(casaKey) { CasaPage(ha, exit = toSidebar) }
+                        Page.SEERR -> SeerrPage(exit = toSidebar)
+                    }
+                }
+            }
+        }
+    }
+    // All'avvio e a ogni pressione del tasto Home: pagina Home, cursore su "Apri" (o "Tutte le app" se non c'è
+    // un'ultima app). Prima la voce Home della barra come riserva, finché la pagina non è disegnata.
+    LaunchedEffect(homePresses) {
+        page = Page.HOME
+        requesters.getValue(Page.HOME).requestFocus()
+        delay(100)
+        runCatching { homeFocus.requestFocus() }
+        // Qualche secondo dopo la Home (quando la TV è libera) preparo la plancia di Casa
+        delay(3000)
+        ha.preload(Prefs.haUrl(ctx))
+    }
+    // Un launcher non si chiude con Indietro: torna alla Home (su Casa decide la pagina Casa)
+    BackHandler(enabled = page != Page.CASA) {
+        page = Page.HOME
+        requesters.getValue(Page.HOME).requestFocus()
+    }
+}
+
+// Riporta il cursore sulla voce della pagina aperta. La usano i riquadri sul bordo sinistro:
+// la ricerca automatica di Compose sceglierebbe la voce più vicina (o, dalle file, non la trova al primo colpo).
+val LocalToSidebar = staticCompositionLocalOf<() -> Unit> { {} }
+
+fun Modifier.leftEdge(enabled: Boolean, toSidebar: () -> Unit) = if (!enabled) this else onPreviewKeyEvent { e ->
+    if (e.type == KeyEventType.KeyDown && e.key == Key.DirectionLeft) { toSidebar(); true } else false
+}
+
+@Composable
+fun Sidebar(
+    page: Page,
+    requesters: Map<Page, FocusRequester>,
+    onPage: (Page) -> Unit,
+    openSettings: () -> Unit,
+    resetCasa: () -> Unit,
+    modifier: Modifier,
+) {
+    // La pagina cambia solo spostandosi su/giù tra le voci della barra (tasto premuto mentre il cursore è già nella barra):
+    // se il cursore ci arriva da fuori (dal contenuto) resta la pagina aperta.
+    val lastKey = remember { longArrayOf(0L) }
+    Column(
+        modifier.glass(RoundedCornerShape(28.dp)).padding(horizontal = 9.dp, vertical = 10.dp)
+            .onPreviewKeyEvent { e ->
+                if (e.type == KeyEventType.KeyDown && (e.key == Key.DirectionUp || e.key == Key.DirectionDown)) lastKey[0] = System.currentTimeMillis()
+                false
+            },
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Page.entries.forEach { p ->
+            SideButton(
+                p.label, p.icon, selected = p == page, onClick = { onPage(p) },
+                // Come Google TV: basta spostarsi su una voce per cambiare pagina
+                modifier = Modifier.focusRequester(requesters.getValue(p)).onFocusChanged { if (it.isFocused && (p == page || System.currentTimeMillis() - lastKey[0] < 400)) onPage(p) },
+                // Pressione lunga su Casa: collega un'altra dashboard (ricompare il QR)
+                onLongClick = if (p == Page.CASA) resetCasa else null,
+            )
+        }
+        SideButton("Impostazioni", GEAR, selected = false, onClick = openSettings)
+    }
+}
+
+@Composable
+fun SideButton(
+    label: String, icon: String, selected: Boolean, onClick: () -> Unit,
+    modifier: Modifier = Modifier, onLongClick: (() -> Unit)? = null,
+) {
+    val vector = remember(icon) { strokeIcon(icon) }
+    Surface(
+        onClick = onClick,
+        onLongClick = onLongClick,
+        modifier = modifier.size(44.dp),
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(15.dp)),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = if (selected) GlassFocused else Color.Transparent,
+            contentColor = Color.White,
+            focusedContainerColor = Color.White,
+            focusedContentColor = Color.Black,
+        ),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.08f),
+    ) {
+        Icon(vector, contentDescription = label, modifier = Modifier.align(Alignment.Center).size(22.dp))
+    }
+}
+
+@Composable
+fun HomePage(recent: TvApp?, big: ImageBitmap?, apps: List<TvApp>, favorites: List<String>, ha: HaHolder, homeFocus: FocusRequester, openApps: () -> Unit) {
+    val ctx = LocalContext.current
+    val toSidebar = LocalToSidebar.current
+    val now by rememberNow()
+    // Stato di casa letto dalla plancia già pronta in background; si aggiorna ogni 10 secondi
+    var house by remember { mutableStateOf<House?>(null) }
+    LaunchedEffect(Unit) {
+        while (true) { ha.house { house = it }; delay(10_000) }
+    }
+    val day = isDay(now.hour)
+    // Le preferite nell'ordine in cui sono state aggiunte; se non ce ne sono, le prime in ordine alfabetico
+    val shown = if (favorites.isEmpty()) apps.take(MAX_FAVORITES) else favorites.mapNotNull { pkg -> apps.find { it.pkg == pkg } }
+    // Giù da Apri / Tutte le app va alla prima app: sotto c'è la riga di casa (non selezionabile)
+    // e la ricerca automatica sceglierebbe la voce Casa della barra, più vicina.
+    val firstApp = remember { FocusRequester() }
+    val downToApps = Modifier.focusProperties { if (shown.isNotEmpty()) down = firstApp }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            // Musica di casa: solo se un altoparlante sta suonando (o è in pausa da poco)
+            house?.playing?.let { NowPlaying(it, ha) }
+            Spacer(Modifier.weight(1f))
+            house?.weather?.let { Pill(it) }
+            Pill(Chip(null, now.format(TIME)))
+        }
+        Row(Modifier.fillMaxWidth().height(168.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(greeting(now.hour) + " · " + now.format(DATE), fontSize = 14.sp, color = Dim)
+                if (recent != null) {
+                    Text("RIPRENDI", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.sp, color = Dim, modifier = Modifier.padding(top = 4.dp))
+                    Text(recent.label, fontSize = 40.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    Text("Ultima app usata" + (ago(Recent.at, now)?.let { " · $it" } ?: ""), fontSize = 14.sp, color = Dim)
+                }
+                Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (recent != null) {
+                        PillButton("Apri", PLAY, primary = true, onClick = { launch(ctx, recent.pkg) }, modifier = downToApps.focusRequester(homeFocus).leftEdge(true, toSidebar))
+                    }
+                    val first = if (recent == null) Modifier.focusRequester(homeFocus) else Modifier
+                    PillButton("Tutte le app", null, onClick = openApps, modifier = downToApps.then(first).leftEdge(recent == null, toSidebar))
+                }
+            }
+            if (big != null) {
+                val shape = RoundedCornerShape(22.dp)
+                Image(big, recent?.label, Modifier.height(162.dp).aspectRatio(16f / 9f).clip(shape).border(1.dp, GlassEdge, shape), contentScale = ContentScale.Crop)
+            }
+        }
+        // Casa: stato a sinistra, scene rapide a destra; la scena adatta all'ora va per prima
+        house?.let { h ->
+            val order = if (day) DAY_SCENES else NIGHT_SCENES
+            val scenes = h.scenes.filter { it.first in order }.sortedBy { order.indexOf(it.first) }
+            Row(Modifier.fillMaxWidth().height(40.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                h.chips.forEach { Pill(it) }
+                Spacer(Modifier.weight(1f))
+                scenes.forEachIndexed { i, (id, name) ->
+                    PillButton(name, SCENE_ICONS[id] ?: PLAY, primary = i == 0, onClick = {
+                        ha.call("script", "turn_on", id)
+                        Toast.makeText(ctx, "Scena $name avviata", Toast.LENGTH_SHORT).show()
+                    })
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Le tue app", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            if (favorites.isEmpty()) {
+                Text("Per sceglierle: pagina App, tieni premuto OK su un'app", fontSize = 13.sp, color = Dim)
+            }
+        }
+        Row(Modifier.padding(horizontal = 6.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            shown.forEachIndexed { i, app ->
+                val first = if (i == 0) Modifier.focusRequester(firstApp) else Modifier
+                AppTile(app, Modifier.weight(1f).height(76.dp).then(first).leftEdge(i == 0, toSidebar))
+            }
+            repeat(MAX_FAVORITES - shown.size) { Spacer(Modifier.weight(1f)) }
+        }
+        // Usate di recente: le altre app aperte nelle ultime 24 ore (serve l'accesso ai dati di utilizzo)
+        val others = Recent.others.mapNotNull { (pkg, at) -> apps.find { it.pkg == pkg }?.let { it to at } }
+        if (others.isNotEmpty()) {
+            Text("Usate di recente", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Row(Modifier.padding(horizontal = 6.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                others.forEachIndexed { i, (app, at) -> RecentTile(app, ago(at, now), Modifier.weight(1f).leftEdge(i == 0, toSidebar)) }
+                repeat(4 - others.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+// Scheda piccola: banner + nome + "2 ore fa"
+@Composable
+fun RecentTile(app: TvApp, whenText: String?, modifier: Modifier) {
+    val ctx = LocalContext.current
+    GlassTile(onClick = { launch(ctx, app.pkg) }, modifier = modifier.height(48.dp), shape = RoundedCornerShape(14.dp)) {
+        Row(Modifier.fillMaxSize().padding(6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            val art = app.banner ?: app.icon
+            art?.let { Image(it, null, Modifier.fillMaxHeight().aspectRatio(16f / 9f).clip(RoundedCornerShape(8.dp)), contentScale = ContentScale.Crop) }
+            Column {
+                Text(app.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                whenText?.let { Text(it, fontSize = 11.sp, color = Dim, maxLines = 1) }
+            }
+        }
+    }
+}
+
+// Pillola "in riproduzione" con Pausa/Play e Avanti, comandati via Home Assistant
+@Composable
+fun NowPlaying(p: Playing, ha: HaHolder) {
+    Row(
+        Modifier.glass(CircleShape).padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(Modifier.size(30.dp).clip(CircleShape).background(Color(0xFF1DB954)), contentAlignment = Alignment.Center) {
+            Icon(remember { strokeIcon(NOTE) }, null, modifier = Modifier.size(16.dp))
+        }
+        Column(Modifier.width(220.dp)) {
+            Text(p.title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Text(p.subtitle, fontSize = 11.sp, color = Dim, maxLines = 1)
+        }
+        RoundButton(if (p.playing) PAUSE else PLAY, if (p.playing) "Pausa" else "Riprendi") { ha.call("media_player", "media_play_pause", p.id) }
+        RoundButton(NEXT, "Avanti") { ha.call("media_player", "media_next_track", p.id) }
+    }
+}
+
+@Composable
+fun RoundButton(icon: String, label: String, onClick: () -> Unit) = Surface(
+    onClick = onClick,
+    modifier = Modifier.size(30.dp),
+    shape = ClickableSurfaceDefaults.shape(CircleShape),
+    colors = ClickableSurfaceDefaults.colors(
+        containerColor = Color.White.copy(alpha = 0.18f), contentColor = Color.White,
+        focusedContainerColor = Color.White, focusedContentColor = Color.Black,
+    ),
+    scale = ClickableSurfaceDefaults.scale(focusedScale = 1.12f),
+) {
+    Icon(remember(icon) { strokeIcon(icon) }, label, modifier = Modifier.align(Alignment.Center).size(14.dp))
+}
+
+// Etichetta non selezionabile (meteo, ora, stato di casa)
+@Composable
+fun Pill(c: Chip) = Row(
+    Modifier.glass(CircleShape).padding(horizontal = 14.dp, vertical = 8.dp),
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+) {
+    c.icon?.let { Icon(remember(it) { strokeIcon(it) }, null, tint = c.color, modifier = Modifier.size(17.dp)) }
+    Text(c.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+}
+
+// Pulsante a pillola: bianco se principale, vetro gli altri; selezionato diventa bianco
+@Composable
+fun PillButton(label: String, icon: String?, onClick: () -> Unit, modifier: Modifier = Modifier, primary: Boolean = false) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = ClickableSurfaceDefaults.shape(CircleShape),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = if (primary) Color.White.copy(alpha = 0.9f) else Glass,
+            contentColor = if (primary) Color.Black else Color.White,
+            focusedContainerColor = Color.White,
+            focusedContentColor = Color.Black,
+        ),
+        border = ClickableSurfaceDefaults.border(
+            border = Border(BorderStroke(1.dp, if (primary) Color.Transparent else GlassEdge), shape = CircleShape),
+            focusedBorder = Border(BorderStroke(4.dp, Color.White.copy(alpha = 0.3f)), shape = CircleShape),
+        ),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.08f),
+    ) {
+        Row(
+            Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            icon?.let { Icon(remember(it) { strokeIcon(it) }, null, modifier = Modifier.size(16.dp)) }
+            Text(label, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        }
+    }
+}
+
+// "20 minuti fa" dall'ultimo utilizzo; null se non si sa
+fun ago(at: Long, now: LocalDateTime): String? {
+    if (at == 0L) return null
+    val min = (now.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli() - at) / 60_000
+    return when {
+        min < 1 -> "adesso"
+        min < 60 -> "$min minuti fa"
+        min < 120 -> "un'ora fa"
+        else -> "${min / 60} ore fa"
+    }
+}
+
+// Banner grande e nitido solo per l'ultima app (quelli della griglia sono piccoli per risparmiare memoria)
+fun bigBanner(ctx: Context, pkg: String): ImageBitmap? = runCatching {
+    val pm = ctx.packageManager
+    val d = pm.getLeanbackLaunchIntentForPackage(pkg)?.let { pm.getActivityBanner(it) } ?: pm.getApplicationBanner(pkg)
+    d?.toBitmap(640, 360)?.asImageBitmap()
+}.getOrNull()
+
+// Colore più vivo del banner (su 8×8 punti); null se il banner è quasi grigio o scuro
+fun accentOf(b: ImageBitmap): Color? {
+    val small = android.graphics.Bitmap.createScaledBitmap(b.asAndroidBitmap(), 8, 8, true)
+    val hsv = FloatArray(3)
+    fun vivid(p: Int): Float { android.graphics.Color.colorToHSV(p, hsv); return hsv[1] * hsv[2] }
+    val best = (0 until 64).map { small.getPixel(it % 8, it / 8) }.maxBy(::vivid)
+    return if (vivid(best) < 0.2f) null else Color(best)
+}
+
+@Composable
+fun AppsPage(apps: List<TvApp>, favorites: List<String>, toggleFavorite: (TvApp) -> Unit) {
+    val toSidebar = LocalToSidebar.current
+    Column {
+        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Text("Tutte le app", fontSize = 28.sp, fontWeight = FontWeight.Bold)
+            Text("Tieni premuto OK per aggiungere o togliere un'app dalla Home", fontSize = 14.sp, color = Dim)
+        }
+        Column(
+            Modifier.verticalScroll(rememberScrollState()).padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            apps.chunked(4).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    row.forEachIndexed { i, app ->
+                        AppTile(
+                            app, Modifier.weight(1f).leftEdge(i == 0, toSidebar),
+                            favorite = app.pkg in favorites,
+                            onLongClick = { toggleFavorite(app) },
+                        )
+                    }
+                    repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AppTile(app: TvApp, modifier: Modifier = Modifier, favorite: Boolean = false, onLongClick: (() -> Unit)? = null) {
+    val ctx = LocalContext.current
+    GlassTile(
+        onClick = { launch(ctx, app.pkg) },
+        onLongClick = onLongClick,
+        modifier = modifier.aspectRatio(16f / 9f),
+        shape = RoundedCornerShape(14.dp),
+    ) {
+        if (app.banner != null) {
+            Image(app.banner, app.label, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        } else {
+            Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                app.icon?.let { Image(it, null, Modifier.size(40.dp)) }
+                Text(app.label, fontSize = 13.sp, maxLines = 1)
+            }
+        }
+        if (favorite) {
+            val star = remember { strokeIcon(STAR) }
+            Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(26.dp).clip(CircleShape).background(Color.White)) {
+                Icon(star, contentDescription = "In Home", tint = Color.Black, modifier = Modifier.align(Alignment.Center).size(16.dp))
+            }
+        }
+    }
+}
+
+@Composable
+fun GlassTile(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
+    shape: Shape = RoundedCornerShape(24.dp),
+    content: @Composable BoxScope.() -> Unit,
+) = Surface(
+    onClick = onClick,
+    onLongClick = onLongClick,
+    modifier = modifier,
+    shape = ClickableSurfaceDefaults.shape(shape),
+    colors = ClickableSurfaceDefaults.colors(
+        containerColor = Glass, contentColor = Color.White,
+        focusedContainerColor = GlassFocused, focusedContentColor = Color.White,
+    ),
+    border = ClickableSurfaceDefaults.border(
+        border = Border(BorderStroke(1.dp, GlassEdge), shape = shape),
+        focusedBorder = Border(BorderStroke(2.dp, Color.White), shape = shape),
+    ),
+    scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
+    content = content,
+)
+
+fun Modifier.glass(shape: Shape) = clip(shape).background(Glass).border(1.dp, GlassEdge, shape)
+
+// Di giorno sfondo più chiaro e caldo, di sera scuro
+fun isDay(hour: Int) = hour in 6..17
+
+fun Modifier.wallpaper(day: Boolean = false) = background(if (day) Color(0xFF1C2C40) else Color(0xFF0D1214)).drawBehind {
+    fun blob(x: Float, y: Float, r: Float, c: Color, a: Float) {
+        val center = Offset(x * size.width, y * size.height)
+        val radius = r * size.width
+        drawCircle(Brush.radialGradient(listOf(c.copy(alpha = a), Color.Transparent), center, radius), radius, center)
+    }
+    if (day) {
+        blob(0.20f, -0.10f, 0.45f, Color(0xFFF2A65A), 0.50f)
+        blob(1.00f, 1.05f, 0.45f, Color(0xFF4A8FD6), 0.40f)
+        blob(-0.02f, 1.00f, 0.36f, Color(0xFF2B4FD6), 0.35f)
+    } else {
+        blob(0.42f, -0.05f, 0.42f, Color(0xFF1AA59A), 0.55f)
+        blob(1.00f, 1.05f, 0.45f, Color(0xFFE07A3F), 0.40f)
+        blob(-0.02f, 1.00f, 0.36f, Color(0xFF2B4FD6), 0.45f)
+    }
+}
+
+fun strokeIcon(d: String) = ImageVector.Builder(
+    defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f,
+).addPath(
+    pathData = PathParser().parsePathString(d).toNodes(),
+    stroke = SolidColor(Color.White),
+    strokeLineWidth = 1.8f,
+    strokeLineCap = StrokeCap.Round,
+    strokeLineJoin = StrokeJoin.Round,
+).build()
+
+// --- App installate ---
+
+class TvApp(val label: String, val pkg: String, val banner: ImageBitmap?, val icon: ImageBitmap?)
+
+fun loadApps(ctx: Context): List<TvApp> {
+    val pm = ctx.packageManager
+    val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)
+    return pm.queryIntentActivities(intent, 0)
+        .filter { it.activityInfo.packageName != ctx.packageName }
+        .map { ri ->
+            val info = ri.activityInfo
+            val banner = info.loadBanner(pm) ?: info.applicationInfo.loadBanner(pm)
+            TvApp(
+                label = ri.loadLabel(pm).toString(),
+                pkg = info.packageName,
+                banner = banner?.toBitmap(320, 180)?.asImageBitmap(),
+                icon = if (banner == null) ri.loadIcon(pm).toBitmap(96, 96).asImageBitmap() else null,
+            )
+        }
+        .distinctBy { it.pkg }
+        .sortedBy { it.label.lowercase() }
+}
+
+fun launch(ctx: Context, pkg: String) {
+    val pm = ctx.packageManager
+    val intent = pm.getLeanbackLaunchIntentForPackage(pkg) ?: pm.getLaunchIntentForPackage(pkg) ?: return
+    ctx.startActivity(intent)
+    Prefs.setLastApp(ctx, pkg)
+    Recent.pkg = pkg
+    Recent.at = System.currentTimeMillis()
+}
+
+// Ultima app per la card "Riprendi". Con il permesso "Accesso ai dati di utilizzo" la chiede ad Android
+// (vale anche per le app aperte coi tasti TCL); senza, resta l'ultima aperta da Vetro.
+val SCREEN_EVENTS = setOf(UsageEvents.Event.ACTIVITY_RESUMED, UsageEvents.Event.ACTIVITY_PAUSED, UsageEvents.Event.ACTIVITY_STOPPED)
+
+object Recent {
+    var pkg by mutableStateOf<String?>(null)
+    var at by mutableStateOf(0L) // ultima volta che l'app è stata in primo piano (0 = non si sa)
+    var others by mutableStateOf<List<Pair<String, Long>>>(emptyList()) // altre app recenti per "Usate di recente"
+
+    fun refresh(ctx: Context) = Thread {
+        val pm = ctx.packageManager
+        val tvApps = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER), 0)
+            .map { it.activityInfo.packageName }.toSet() - ctx.packageName
+        val usage = ctx.getSystemService(UsageStatsManager::class.java) ?: return@Thread
+        val now = System.currentTimeMillis()
+        val events = runCatching { usage.queryEvents(now - 24 * 3600_000L, now) }.getOrNull() ?: return@Thread
+        val e = UsageEvents.Event()
+        var last: String? = null
+        val seen = HashMap<String, Long>() // ultimo evento di ogni app (anche la chiusura)
+        val opened = HashSet<String>() // app aperte davvero (non solo attive in background)
+        while (events.hasNextEvent()) {
+            events.getNextEvent(e)
+            if (e.packageName !in tvApps) continue
+            // solo eventi di schermo (aperta, messa in pausa, chiusa): gli altri arrivano anche ad app chiusa
+            if (e.eventType !in SCREEN_EVENTS) continue
+            seen[e.packageName] = e.timeStamp
+            if (e.eventType == UsageEvents.Event.ACTIVITY_RESUMED) { last = e.packageName; opened += e.packageName }
+        }
+        if (last != null) {
+            Prefs.setLastApp(ctx, last)
+            val time = seen.getValue(last)
+            val rest = (seen - last).entries.filter { it.key in opened }.sortedByDescending { it.value }.take(4).map { it.key to it.value }
+            Handler(Looper.getMainLooper()).post { pkg = last; at = time; others = rest }
+        }
+    }.start()
+}
+
+// --- Ora ---
+
+val TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+val DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.ITALIAN)
+
+fun greeting(hour: Int) = when (hour) {
+    in 5..12 -> "Buongiorno"
+    in 13..17 -> "Buon pomeriggio"
+    else -> "Buonasera"
+}
+
+@Composable
+fun rememberNow() = produceState(LocalDateTime.now()) {
+    while (true) {
+        delay(60_000 - System.currentTimeMillis() % 60_000)
+        value = LocalDateTime.now()
+    }
+}
